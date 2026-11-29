@@ -216,6 +216,10 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   int searchTimeout = 15;
   String customFontPath = '';
   String customBackgroundPath = '';
+  double customBackgroundOpacity = 0.35;
+  int? customReaderBgColor;
+  int? customReaderTextColor;
+  String customSplashPath = '';
   String get customFontFamily =>
       'UserFont-${File(customFontPath).uri.pathSegments.last}';
 
@@ -227,12 +231,22 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     }
     final dirs = _dirsOverride ?? await NativeBridge.appDirs();
     final dot = path.lastIndexOf('.');
-    final ext = font && dot >= 0
-        ? path.substring(dot + 1).toLowerCase()
-        : (font ? 'ttf' : 'img');
-    final safeExt = (ext == 'ttf' || ext == 'otf' || ext == 'ttc')
-        ? ext
-        : (font ? 'ttf' : 'img');
+    final rawExt = dot >= 0 ? path.substring(dot + 1).toLowerCase() : '';
+    final String safeExt;
+    if (font) {
+      safeExt = (rawExt == 'ttf' || rawExt == 'otf' || rawExt == 'ttc')
+          ? rawExt
+          : 'ttf';
+    } else {
+      safeExt =
+          (rawExt == 'png' ||
+              rawExt == 'jpg' ||
+              rawExt == 'jpeg' ||
+              rawExt == 'webp' ||
+              rawExt == 'gif')
+          ? rawExt
+          : 'img';
+    }
     final target = File(
       '${dirs.files}/reader-assets/${DateTime.now().microsecondsSinceEpoch}.$safeExt',
     );
@@ -269,6 +283,54 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     notifyListeners();
   }
 
+  void setCustomBackgroundOpacity(double v) {
+    final clamped = v.clamp(0.08, 0.85).toDouble();
+    if (customBackgroundOpacity == clamped) return;
+    customBackgroundOpacity = clamped;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setCustomReaderColors({required int bgColor, required int textColor}) {
+    customReaderBgColor = bgColor;
+    customReaderTextColor = textColor;
+    readerBgIndex = -1;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  Future<void> importCustomSplash(String path) async {
+    final source = File(path);
+    if (await source.length() > 30 * 1024 * 1024) {
+      throw StateError('开屏图 / GIF 文件不能超过 30 MB');
+    }
+    final dirs = _dirsOverride ?? await NativeBridge.appDirs();
+    final dot = path.lastIndexOf('.');
+    final rawExt = dot >= 0 ? path.substring(dot + 1).toLowerCase() : '';
+    final safeExt =
+        (rawExt == 'gif' ||
+            rawExt == 'webp' ||
+            rawExt == 'png' ||
+            rawExt == 'jpg' ||
+            rawExt == 'jpeg')
+        ? rawExt
+        : 'png';
+    final target = File(
+      '${dirs.files}/reader-assets/splash_${DateTime.now().microsecondsSinceEpoch}.$safeExt',
+    );
+    await target.parent.create(recursive: true);
+    await source.copy(target.path);
+    customSplashPath = target.path;
+    await flush();
+    notifyListeners();
+  }
+
+  Future<void> clearCustomSplash() async {
+    customSplashPath = '';
+    await flush();
+    notifyListeners();
+  }
+
   void setSearchOptions(int count, int seconds) {
     searchConcurrency = count.clamp(1, 999);
     OnlineRepo.defaultConcurrency = searchConcurrency;
@@ -294,8 +356,11 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 打开后整个对话都在本机跑（模型文件需要先下载，见 [aiLocalModelId]）。
   bool aiUseLocalModel = false;
 
-  /// 选中的本地模型 id（空 = 用 [localModelCatalog] 里推荐的默认模型）。
+  /// 选中的本地模型 id（空 = 用 [localModelCatalog] 里推荐的默认模型；`custom` = 手动导入模型）。
   String aiLocalModelId = '';
+
+  /// 手动导入的本地模型绝对路径（支持 `.gguf` 与 `.litertlm`）。
+  String aiCustomModelPath = '';
 
   // ---- 新手引导 ----
   /// 是否已看过新手引导（看完或跳过后都为 true，只首次启动引导一次）。
@@ -327,8 +392,16 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
 
   Color get accent => accents[accentIndex.clamp(0, accents.length - 1)];
 
-  ReaderBg get readerBg =>
-      kReaderBgs[readerBgIndex.clamp(0, kReaderBgs.length - 1)];
+  ReaderBg get readerBg {
+    if (readerBgIndex == -1 && customReaderBgColor != null) {
+      return ReaderBg(
+        '自定义',
+        Color(customReaderBgColor!),
+        Color(customReaderTextColor ?? 0xFF2B2824),
+      );
+    }
+    return kReaderBgs[readerBgIndex.clamp(0, kReaderBgs.length - 1)];
+  }
 
   Future<void> load({AppDirs? dirs, bool deferHeavyInit = false}) async {
     _credentialsReady = false;
@@ -452,6 +525,13 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
               .clamp(5, 30);
           customFontPath = data['customFontPath'] as String? ?? '';
           customBackgroundPath = data['customBackgroundPath'] as String? ?? '';
+          customBackgroundOpacity =
+              ((data['customBackgroundOpacity'] as num?)?.toDouble() ?? 0.35)
+                  .clamp(0.08, 0.85);
+          customReaderBgColor = (data['customReaderBgColor'] as num?)?.toInt();
+          customReaderTextColor = (data['customReaderTextColor'] as num?)
+              ?.toInt();
+          customSplashPath = data['customSplashPath'] as String? ?? '';
           aiBaseUrl = data['aiBaseUrl'] as String? ?? '';
           aiApiKey = data['aiApiKey'] as String? ?? '';
           aiModel = data['aiModel'] as String? ?? '';
@@ -459,6 +539,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           // v10：本地小模型（离线 AI）
           aiUseLocalModel = data['aiUseLocalModel'] as bool? ?? false;
           aiLocalModelId = data['aiLocalModelId'] as String? ?? '';
+          aiCustomModelPath = data['aiCustomModelPath'] as String? ?? '';
         }
       }
     } catch (_) {
@@ -910,7 +991,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     if (readerBgIndex == v) return;
     readerBgIndex = v;
     // 用户手动选择浅色背景时，记入「日间背景」（供日夜切换恢复）
-    if (v < 4) lightBgIndex = v;
+    if (v >= 0 && v < 4) lightBgIndex = v;
     _saveSoon();
     notifyListeners();
   }
@@ -1067,6 +1148,13 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     notifyListeners();
   }
 
+  /// 保存手动导入的本地模型路径（`.gguf` / `.litertlm`）。
+  void setAiCustomModelPath(String path) {
+    aiCustomModelPath = path.trim();
+    _saveSoon();
+    notifyListeners();
+  }
+
   /// 是否已填好可用的在线 AI 接口配置。
   ///
   /// Key 允许为空：Ollama 等本机服务通常不需要鉴权。
@@ -1154,6 +1242,10 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'skipUpdateVersion': skipUpdateVersion,
         'customFontPath': customFontPath,
         'customBackgroundPath': customBackgroundPath,
+        'customBackgroundOpacity': customBackgroundOpacity,
+        'customReaderBgColor': customReaderBgColor,
+        'customReaderTextColor': customReaderTextColor,
+        'customSplashPath': customSplashPath,
         'searchConcurrency': searchConcurrency,
         'searchTimeout': searchTimeout,
         'xrayHighlight': xrayHighlight,
@@ -1171,6 +1263,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'aiIncludeReading': aiIncludeReading,
         'aiUseLocalModel': aiUseLocalModel,
         'aiLocalModelId': aiLocalModelId,
+        'aiCustomModelPath': aiCustomModelPath,
       }),
       beforeWrite: () async {
         if (!_credentialsReady) {

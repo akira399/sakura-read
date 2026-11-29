@@ -33,9 +33,7 @@ void main() {
       reason: '开屏副标题必须位于 Material 内，否则会出现黄色双下划线',
     );
 
-    // 结束动画，避免帧回调遗留。
-    for (var i = 0; i < 100; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
-    }
+    // 销毁动画组件，避免帧回调遗留。
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

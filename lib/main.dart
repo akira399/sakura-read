@@ -115,28 +115,10 @@ Future<void> _prewarmSplashArt(WidgetsBinding binding) async {
     final logicalSize = view != null
         ? view.physicalSize / dpr
         : const Size(400, 800);
-    final cacheWidth = splashArtCacheWidth(logicalSize, dpr);
-    final provider = ResizeImage(
-      const AssetImage(kSplashArtAsset),
-      width: cacheWidth,
-    );
-    final stream = provider.resolve(const ImageConfiguration());
-    final completer = Completer<void>();
-    late final ImageStreamListener listener;
-    listener = ImageStreamListener(
-      (_, _) {
-        if (!completer.isCompleted) completer.complete();
-      },
-      onError: (_, _) {
-        if (!completer.isCompleted) completer.complete();
-      },
-    );
-    stream.addListener(listener);
-    try {
-      await completer.future.timeout(const Duration(milliseconds: 350));
-    } finally {
-      stream.removeListener(listener);
-    }
+    await predecodeSplashArt(
+      logicalSize,
+      dpr,
+    ).timeout(const Duration(milliseconds: 1200));
   } catch (_) {
     // 兜底：任何异常都不阻塞首帧放行
   } finally {
@@ -178,6 +160,7 @@ Future<void> _bootstrapAndHydrate({
     bookmarkStore.load(),
     statsStore.load(),
   ]);
+  localModels.setCustomModelPath(prefs.aiCustomModelPath);
   localModels.selectedId = prefs.aiLocalModelId;
   PerfProbe.mark('hydrated');
 }

@@ -309,6 +309,18 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
                 labelColor: scheme.onSurfaceVariant,
                 onTap: () => widget.prefs.setReaderBgIndex(i),
               ),
+            _PaperSwatch(
+              bg: ReaderBg(
+                '自定义',
+                Color(widget.prefs.customReaderBgColor ?? 0xFFF2ECE1),
+                Color(widget.prefs.customReaderTextColor ?? 0xFF2B2824),
+              ),
+              selected: widget.prefs.readerBgIndex == -1,
+              accent: scheme.primary,
+              outline: scheme.outlineVariant,
+              labelColor: scheme.onSurfaceVariant,
+              onTap: _showCustomBgColorDialog,
+            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -347,6 +359,37 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
               ),
           ],
         ),
+        if (widget.prefs.customBackgroundPath.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Text(
+                '背景图显色',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Expanded(
+                child: Slider(
+                  value: widget.prefs.customBackgroundOpacity,
+                  min: 0.08,
+                  max: 0.85,
+                  divisions: 15,
+                  onChanged: widget.prefs.setCustomBackgroundOpacity,
+                ),
+              ),
+              Text(
+                '${(widget.prefs.customBackgroundOpacity * 100).round()}%',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: 8),
         const _Label('字体'),
         const SizedBox(height: 6),
@@ -370,6 +413,119 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
         ),
       ],
     );
+  }
+
+  Future<void> _showCustomBgColorDialog() async {
+    var bgColor = Color(widget.prefs.customReaderBgColor ?? 0xFFF5ECEF);
+    var textColor = Color(widget.prefs.customReaderTextColor ?? 0xFF2E272B);
+    const presets = <(String, int, int)>[
+      ('樱雾粉', 0xFFFBF0F4, 0xFF3A2930),
+      ('晴空蓝', 0xFFEDF5FC, 0xFF233242),
+      ('抹茶杏', 0xFFEEF4E8, 0xFF2A3626),
+      ('深海墨', 0xFF1A222D, 0xFFCBD5E1),
+    ];
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) {
+          final r = (bgColor.r * 255).round();
+          final g = (bgColor.g * 255).round();
+          final b = (bgColor.b * 255).round();
+          return AlertDialog(
+            title: const Text('自定义阅读配色'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.black12),
+                    ),
+                    child: Text(
+                      '窗外樱瓣轻落，阅读背景预览效果。',
+                      style: TextStyle(color: textColor, fontSize: 13.5),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final (name, bg, fg) in presets)
+                        ActionChip(
+                          label: Text(name),
+                          onPressed: () => setDialog(() {
+                            bgColor = Color(bg);
+                            textColor = Color(fg);
+                          }),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text('红 R: $r', style: const TextStyle(fontSize: 12)),
+                  Slider(
+                    value: r.toDouble(),
+                    min: 0,
+                    max: 255,
+                    onChanged: (v) => setDialog(() {
+                      bgColor = Color.fromARGB(255, v.round(), g, b);
+                      textColor = bgColor.computeLuminance() < 0.35
+                          ? const Color(0xFFD5D9E0)
+                          : const Color(0xFF2B2824);
+                    }),
+                  ),
+                  Text('绿 G: $g', style: const TextStyle(fontSize: 12)),
+                  Slider(
+                    value: g.toDouble(),
+                    min: 0,
+                    max: 255,
+                    onChanged: (v) => setDialog(() {
+                      bgColor = Color.fromARGB(255, r, v.round(), b);
+                      textColor = bgColor.computeLuminance() < 0.35
+                          ? const Color(0xFFD5D9E0)
+                          : const Color(0xFF2B2824);
+                    }),
+                  ),
+                  Text('蓝 B: $b', style: const TextStyle(fontSize: 12)),
+                  Slider(
+                    value: b.toDouble(),
+                    min: 0,
+                    max: 255,
+                    onChanged: (v) => setDialog(() {
+                      bgColor = Color.fromARGB(255, r, g, v.round());
+                      textColor = bgColor.computeLuminance() < 0.35
+                          ? const Color(0xFFD5D9E0)
+                          : const Color(0xFF2B2824);
+                    }),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('应用'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (saved == true && mounted) {
+      widget.prefs.setCustomReaderColors(
+        bgColor: bgColor.toARGB32(),
+        textColor: textColor.toARGB32(),
+      );
+    }
   }
 
   Future<void> _importAsset(bool font) async {

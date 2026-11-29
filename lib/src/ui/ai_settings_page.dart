@@ -8,6 +8,7 @@ import '../data/ai_service.dart';
 import '../data/local_llm.dart';
 import '../data/prefs.dart';
 import '../platform/native_bridge.dart';
+import 'folder_picker_page.dart';
 import 'widgets/cute.dart';
 
 /// AI 助手的运行方式与接口配置。
@@ -624,10 +625,107 @@ class _LocalModelCardState extends State<_LocalModelCard> {
 
   LocalModelSpec? _specById(String? id) {
     if (id == null) return null;
+    if (id == 'custom') return _customSpec();
     for (final spec in localModelCatalog) {
       if (spec.id == id) return spec;
     }
     return null;
+  }
+
+  LocalModelSpec? _customSpec() {
+    final path = widget.prefs.aiCustomModelPath.trim();
+    if (path.isEmpty) return null;
+    final file = File(path);
+    final name = file.uri.pathSegments.isNotEmpty
+        ? file.uri.pathSegments.last
+        : path;
+    final size = file.existsSync() ? file.lengthSync() : 0;
+    final isGguf = LocalLlmEngine.isGgufPath(path);
+    return LocalModelSpec(
+      id: 'custom',
+      name: name,
+      params: isGguf ? 'GGUF' : 'LiteRT',
+      license: '手动导入',
+      bytes: size,
+      fileName: name,
+      summary: isGguf
+          ? '已导入 .gguf 本地模型（llama.cpp 端侧推理）'
+          : '已导入端侧模型（LiteRT-LM 离线推理）',
+      mirrors: const [],
+    );
+  }
+
+  Future<void> _importCustomModel() async {
+    if (_busyId != null || _manager.isDownloading) {
+      widget.onToast('请等待当前模型操作完成后再导入');
+      return;
+    }
+    final picked = await Navigator.of(context).push<List<String>>(
+      MaterialPageRoute(
+        builder: (_) => const FolderPickerPage(
+          mode: PickerMode.modelFiles,
+          title: '选择 .gguf / .litertlm 模型文件',
+        ),
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final src = File(picked.first);
+    if (!await src.exists()) {
+      widget.onToast('所选模型文件不存在');
+      return;
+    }
+    try {
+      final dirs = await NativeBridge.appDirs();
+      final name = src.uri.pathSegments.isNotEmpty
+          ? src.uri.pathSegments.last
+          : 'custom.gguf';
+      final targetDir = Directory(
+        '${dirs.files}${Platform.pathSeparator}models',
+      );
+      await targetDir.create(recursive: true);
+      final targetPath =
+          '${targetDir.path}${Platform.pathSeparator}custom_$name';
+      if (src.path != targetPath) {
+        await src.copy(targetPath);
+      }
+      widget.prefs.setAiCustomModelPath(targetPath);
+      widget.prefs.setAiLocalModelId('custom');
+      widget.prefs.setAiUseLocalModel(true);
+      _manager.setCustomModelPath(targetPath);
+      _manager.selectedId = 'custom';
+      await _manager.refresh();
+      if (!mounted) return;
+      widget.onSelectionChanged();
+      widget.onToast('已导入本地模型：$name');
+    } catch (e) {
+      if (!mounted) return;
+      widget.onToast('导入模型失败：$e');
+    }
+  }
+
+  Future<void> _removeCustomModel() async {
+    if (_busyId != null || _manager.isDownloading) return;
+    setState(() => _busyId = 'custom');
+    try {
+      await LocalLlmEngine.unload();
+      final oldPath = widget.prefs.aiCustomModelPath.trim();
+      if (oldPath.isNotEmpty) {
+        final f = File(oldPath);
+        if (await f.exists()) await f.delete();
+      }
+      widget.prefs.setAiCustomModelPath('');
+      widget.prefs.setAiLocalModelId(localModelCatalog.first.id);
+      _manager.setCustomModelPath('');
+      _manager.selectedId = localModelCatalog.first.id;
+      await _manager.refresh();
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _busyId = null);
+        widget.onSelectionChanged();
+      }
+    }
+    if (mounted) widget.onToast('已移除手动导入的本地模型');
   }
 
   Future<void> _select(LocalModelSpec spec) async {
@@ -703,12 +801,21 @@ class _LocalModelCardState extends State<_LocalModelCard> {
           const SectionTitle(icon: Icons.smart_toy_outlined, title: '模型选择'),
           const SizedBox(height: 8),
           Text(
-            '模型不打进安装包（最小约 464 MB）：先选一档，再点「下载」存到手机上，'
-            '下完就能离线聊，换模型不用重装 App。',
+            '模型不打进安装包（最小约 464 MB）：可从下方推荐档位下载，或手动导入手机里的 `.gguf` / `.litertlm` 离线模型文件。',
             style: TextStyle(
               fontSize: 11.5,
               height: 1.5,
               color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _importCustomModel,
+            icon: const Icon(Icons.folder_open_rounded, size: 17),
+            label: Text(
+              widget.prefs.aiCustomModelPath.isEmpty
+                  ? '手动导入本地模型（.gguf / .litertlm）'
+                  : '更换已导入模型（.gguf / .litertlm）',
             ),
           ),
           const SizedBox(height: 10),
@@ -720,6 +827,12 @@ class _LocalModelCardState extends State<_LocalModelCard> {
             },
             child: Column(
               children: [
+                if (_customSpec() case final customSpec?)
+                  _tile(
+                    context,
+                    customSpec,
+                    onCustomDelete: _removeCustomModel,
+                  ),
                 for (final spec in localModelCatalog) _tile(context, spec),
               ],
             ),
@@ -727,8 +840,7 @@ class _LocalModelCardState extends State<_LocalModelCard> {
           const SizedBox(height: 4),
           Text(
             '正在回答时换模型不影响这一条，下次提问才会用新模型。'
-            '模型由 Google LiteRT-LM（Apache-2.0）在端侧运行，'
-            '文件放在应用私有目录，卸载 App 会一起清掉。',
+            '内置推荐模型由 Google LiteRT-LM（Apache-2.0）驱动；手动导入的 .gguf 模型由 llama.cpp（MIT）驱动。',
             style: TextStyle(
               fontSize: 10.5,
               height: 1.5,
@@ -740,14 +852,20 @@ class _LocalModelCardState extends State<_LocalModelCard> {
     );
   }
 
-  Widget _tile(BuildContext context, LocalModelSpec spec) {
+  Widget _tile(
+    BuildContext context,
+    LocalModelSpec spec, {
+    Future<void> Function()? onCustomDelete,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final manager = _manager;
     final selected = manager.spec.id == spec.id;
     final downloading = selected && manager.isDownloading;
     final busy = _busyId != null;
-    final downloaded =
-        _downloaded.contains(spec.id) || (selected && manager.isDownloaded);
+    final isCustom = spec.id == 'custom';
+    final downloaded = isCustom
+        ? File(widget.prefs.aiCustomModelPath.trim()).existsSync()
+        : (_downloaded.contains(spec.id) || (selected && manager.isDownloaded));
 
     final String status;
     final Color statusColor;
@@ -769,10 +887,10 @@ class _LocalModelCardState extends State<_LocalModelCard> {
       status = manager.error ?? '出错了';
       statusColor = scheme.error;
     } else if (downloaded) {
-      status = '已下载，下次提问时自动加载';
+      status = isCustom ? '已导入本地文件，下次提问自动加载' : '已下载，下次提问时自动加载';
       statusColor = scheme.primary;
     } else {
-      status = '还没下载';
+      status = isCustom ? '本地文件已丢失，请重新导入' : '还没下载';
       statusColor = scheme.onSurfaceVariant;
     }
 
@@ -788,13 +906,15 @@ class _LocalModelCardState extends State<_LocalModelCard> {
         label: const Text('暂停'),
         style: _compactButton,
       );
-    } else if (downloaded) {
+    } else if (downloaded || isCustom) {
       action = OutlinedButton.icon(
         onPressed: busy || manager.isDownloading
             ? null
-            : () => unawaited(_delete(spec)),
+            : () => unawaited(
+                onCustomDelete != null ? onCustomDelete() : _delete(spec),
+              ),
         icon: const Icon(Icons.delete_outline_rounded, size: 16),
-        label: const Text('删除'),
+        label: Text(isCustom ? '移除' : '删除'),
         style: _compactButton,
       );
     } else {

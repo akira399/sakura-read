@@ -55,10 +55,27 @@ class MainActivity : FlutterActivity() {
     // 热启动（已有实例）时通过 [notifyFileOpened] 直接推送。
     private var pendingOpenPath: String? = null
     private var launchBackdropCleared = false
+    private var preferHighRefresh = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setBackgroundDrawableResource(R.drawable.launch_background)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
+        }
         pendingOpenPath = resolveOpenIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyPreferredRefreshRate(preferHighRefresh)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyPreferredRefreshRate(preferHighRefresh)
+        }
     }
 
     override fun onFlutterUiDisplayed() {
@@ -73,9 +90,6 @@ class MainActivity : FlutterActivity() {
                 R.color.splash_bg
             }
             window.setBackgroundDrawableResource(bgRes)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setTranslucent(false)
-            }
         }
     }
 
@@ -427,6 +441,7 @@ class MainActivity : FlutterActivity() {
      * 退出 App 后系统会自己恢复。
      */
     private fun applyPreferredRefreshRate(high: Boolean) {
+        preferHighRefresh = high
         runOnUiThread {
             try {
                 val display =
@@ -447,13 +462,24 @@ class MainActivity : FlutterActivity() {
                 val target = (sameSize.ifEmpty { modes.toList() })
                     .maxByOrNull { it.refreshRate } ?: return@runOnUiThread
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val want = high && target.refreshRate > current.refreshRate + 0.5f
                     val attrs = window.attributes
-                    attrs.preferredDisplayModeId = if (want) target.modeId else 0
+                    if (high) {
+                        attrs.preferredDisplayModeId = target.modeId
+                        attrs.preferredRefreshRate = target.refreshRate
+                    } else {
+                        attrs.preferredDisplayModeId = 0
+                        attrs.preferredRefreshRate = 60f
+                    }
                     window.attributes = attrs
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        try {
+                            window.setFrameRateBoostOnTouchEnabled(high)
+                        } catch (_: Throwable) {
+                        }
+                    }
                     Log.i(
                         "SakuraDisplay",
-                        "high=$high want=$want mode=${target.modeId} " +
+                        "high=$high mode=${attrs.preferredDisplayModeId} " +
                             "maxHz=${target.refreshRate} curHz=${current.refreshRate}",
                     )
                 }

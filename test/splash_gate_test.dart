@@ -17,22 +17,22 @@ void main() {
 
   bool splashVisible(WidgetTester tester) => tester.any(find.text('樱 读'));
 
-  testWidgets('开屏动画按真实帧推进，1.5 秒后消失', (tester) async {
+  testWidgets('开屏动画按真实帧推进，2.4 秒后消失', (tester) async {
     await tester.pumpWidget(wrap());
     await tester.pump();
     expect(splashVisible(tester), isTrue, reason: '开屏一开始就应该在');
 
-    // 模拟 60fps：每帧 16ms，累计到 0.8s
-    for (var i = 0; i < 50; i++) {
+    // 模拟 60fps：每帧 16ms，累计到 1.6s
+    for (var i = 0; i < 100; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(splashVisible(tester), isTrue, reason: '0.8s 时开屏还不该结束');
+    expect(splashVisible(tester), isTrue, reason: '1.6s 时开屏还不该结束');
 
-    // 再走 0.8s，累计 1.6s，应该结束
-    for (var i = 0; i < 50; i++) {
+    // 再走 0.96s，累计 2.56s，应该结束
+    for (var i = 0; i < 60; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
-    expect(splashVisible(tester), isFalse, reason: '1.5s 之后开屏应该收起');
+    expect(splashVisible(tester), isFalse, reason: '2.4s 之后开屏应该收起');
     expect(find.text('正文'), findsOneWidget);
   });
 
@@ -46,7 +46,7 @@ void main() {
     expect(splashVisible(tester), isTrue, reason: '跳变只能推进一小步，不能一帧播完');
 
     // 之后正常走完剩余时间
-    for (var i = 0; i < 100; i++) {
+    for (var i = 0; i < 160; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(splashVisible(tester), isFalse);

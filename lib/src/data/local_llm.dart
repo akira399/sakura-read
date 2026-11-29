@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:llama_flutter_android/llama_flutter_android.dart';
 
 import '../platform/native_bridge.dart';
 import 'ai_service.dart';
@@ -167,9 +168,14 @@ class LocalLlmEngine {
   static bool _hooked = false;
   static int _seq = 0;
   static final Map<int, StreamController<LocalLlmEvent>> _streams = {};
+  static LlamaController? _llama;
+  static String? _loadedPath;
+  static bool _loadedIsGguf = false;
 
   /// 桌面 / 测试环境没有原生实现，直接判定不支持。
   static bool get supported => !kIsWeb && Platform.isAndroid;
+
+  static bool isGgufPath(String path) => path.toLowerCase().endsWith('.gguf');
 
   static void _ensureHook() {
     if (_hooked) return;
@@ -203,32 +209,74 @@ class LocalLlmEngine {
     try {
       final map = await _channel.invokeMethod<Map<Object?, Object?>>('info');
       if (map == null) return null;
-      return map.map((k, v) => MapEntry('$k', v));
+      final out = map.map((k, v) => MapEntry('$k', v));
+      if (_loadedIsGguf && _llama != null) {
+        final ok = await _llama!.isModelLoaded();
+        if (ok) {
+          out['loaded'] = true;
+          out['path'] = _loadedPath;
+        }
+      }
+      return out;
     } catch (_) {
       return null;
     }
   }
 
-  /// 加载模型（首次约 5~25 秒，成功后可反复生成）。
+  /// 加载模型（支持 `.litertlm` 与 `.gguf`）。
   static Future<void> load(String path, {int maxTokens = 2048}) async {
+    await unload();
+    if (isGgufPath(path)) {
+      final llama = LlamaController();
+      try {
+        await llama.loadModel(
+          modelPath: path,
+          threads: 4,
+          contextSize: maxTokens,
+        );
+        _llama = llama;
+        _loadedPath = path;
+        _loadedIsGguf = true;
+      } catch (_) {
+        unawaited(llama.dispose());
+        _llama = null;
+        _loadedPath = null;
+        _loadedIsGguf = false;
+        rethrow;
+      }
+      return;
+    }
     _ensureHook();
     await _channel.invokeMethod<Map<Object?, Object?>>('load', {
       'path': path,
       'maxTokens': maxTokens,
     });
+    _loadedPath = path;
+    _loadedIsGguf = false;
   }
 
   /// 卸载模型，释放 native 内存。
   static Future<void> unload() async {
     if (!supported) return;
+    if (_llama != null) {
+      final old = _llama;
+      _llama = null;
+      _loadedIsGguf = false;
+      _loadedPath = null;
+      try {
+        await old?.dispose();
+      } catch (_) {}
+    }
     try {
       await _channel.invokeMethod<bool>('unload');
     } catch (_) {}
+    _loadedPath = null;
+    _loadedIsGguf = false;
   }
 
   /// 估算 token 数（原生有分词器时用真实值，否则粗估）。
   static Future<int> tokenCount(String text) async {
-    if (!supported) return (text.length / 1.6).ceil();
+    if (!supported || _loadedIsGguf) return (text.length / 1.6).ceil();
     try {
       final value = await _channel.invokeMethod<int>('tokenCount', {
         'text': text,
@@ -240,15 +288,53 @@ class LocalLlmEngine {
   }
 
   /// 开始一段流式生成；结束后流自动关闭。
-  ///
-  /// 当传入 [system] / [history] 时，原生 LiteRT-LM 会自动按各模型内置的
-  /// 对话模板（Qwen3 / Qwen3.5 / LFM2.5 / Gemma 4）拼接上下文。
   static Future<Stream<LocalLlmEvent>> generate(
     String prompt, {
     String? system,
     List<Map<String, String>>? history,
     bool enableThinking = false,
   }) async {
+    if (_loadedIsGguf && _llama != null) {
+      final llama = _llama!;
+      final id = ++_seq;
+      final controller = StreamController<LocalLlmEvent>();
+      final messages = <ChatMessage>[
+        if (system != null && system.isNotEmpty)
+          ChatMessage(role: 'system', content: system),
+        if (history != null)
+          for (final h in history)
+            ChatMessage(role: h['role'] ?? 'user', content: h['content'] ?? ''),
+        ChatMessage(role: 'user', content: prompt),
+      ];
+      unawaited(() async {
+        try {
+          await for (final token in llama.generateChat(
+            messages: messages,
+            maxTokens: 512,
+            temperature: 0.7,
+          )) {
+            if (!controller.isClosed) {
+              controller.add(
+                LocalLlmEvent(id: id, type: 'partial', text: token),
+              );
+            }
+          }
+          if (!controller.isClosed) {
+            controller.add(LocalLlmEvent(id: id, type: 'done', text: ''));
+          }
+        } catch (error) {
+          if (!controller.isClosed) {
+            controller.add(
+              LocalLlmEvent(id: id, type: 'error', text: _friendly(error)),
+            );
+          }
+        } finally {
+          if (!controller.isClosed) await controller.close();
+        }
+      }());
+      return controller.stream;
+    }
+
     _ensureHook();
     final controller = StreamController<LocalLlmEvent>();
     try {
@@ -274,6 +360,12 @@ class LocalLlmEngine {
   /// 打断当前生成（原生会尽快停止吐字）。
   static Future<void> cancel() async {
     if (!supported) return;
+    if (_loadedIsGguf && _llama != null) {
+      try {
+        await _llama!.stop();
+      } catch (_) {}
+      return;
+    }
     try {
       await _channel.invokeMethod<void>('cancel');
     } catch (_) {}
@@ -347,10 +439,29 @@ class LocalModelManager extends ChangeNotifier {
   Future<void>? _downloading;
   Future<void>? _loading;
 
-  /// 当前选中的模型；目录里查不到时回落到第一档，UI 永远有东西可显示。
+  /// 当前选中的模型；选择 `custom` 且已导入路径时返回自定义模型描述。
   LocalModelSpec get spec {
     if (_specOverride != null) return _specOverride;
     final id = _selectedId;
+    if (id == 'custom' && _customModelPath.isNotEmpty) {
+      final file = File(_customModelPath);
+      final name = file.uri.pathSegments.isNotEmpty
+          ? file.uri.pathSegments.last
+          : _customModelPath;
+      final size = file.existsSync() ? file.lengthSync() : 0;
+      return LocalModelSpec(
+        id: 'custom',
+        name: name,
+        params: LocalLlmEngine.isGgufPath(_customModelPath) ? 'GGUF' : 'LiteRT',
+        license: '自定义本地文件',
+        bytes: size,
+        fileName: name,
+        summary: LocalLlmEngine.isGgufPath(_customModelPath)
+            ? '手动导入的 GGUF 模型，通过 llama.cpp 在端侧离线运行。'
+            : '手动导入的端侧模型，通过 LiteRT-LM 离线运行。',
+        mirrors: const [],
+      );
+    }
     for (final item in localModelCatalog) {
       if (item.id == id) return item;
     }
@@ -358,10 +469,27 @@ class LocalModelManager extends ChangeNotifier {
   }
 
   String _selectedId = '';
+  String _customModelPath = '';
 
-  /// 选中的模型 id（空 = 默认）。
+  String get customModelPath => _customModelPath;
+
+  void setCustomModelPath(String path) {
+    final trimmed = path.trim();
+    if (_customModelPath == trimmed) return;
+    _customModelPath = trimmed;
+    if (_selectedId == 'custom') {
+      _loaded = false;
+      unawaited(refresh());
+    }
+    _notify(force: true);
+  }
+
+  /// 选中的模型 id（空 = 默认；`custom` = 手动导入模型）。
   set selectedId(String id) {
+    if (_selectedId == id) return;
     _selectedId = id;
+    _loaded = false;
+    unawaited(refresh());
     _notify();
   }
 
@@ -391,6 +519,9 @@ class LocalModelManager extends ChangeNotifier {
 
   /// 模型落地的绝对路径。
   Future<String> modelPath() async {
+    if (_selectedId == 'custom' && _customModelPath.isNotEmpty) {
+      return _customModelPath;
+    }
     final dirs = await _appDirs();
     return '${dirs.files}${Platform.pathSeparator}models'
         '${Platform.pathSeparator}${spec.fileName}';
@@ -406,7 +537,12 @@ class LocalModelManager extends ChangeNotifier {
     try {
       final path = await modelPath();
       final file = File(path);
-      final exists = await file.exists() && await file.length() == spec.bytes;
+      final isCustom = _selectedId == 'custom' && _customModelPath.isNotEmpty;
+      final exists =
+          await file.exists() &&
+          (isCustom
+              ? await file.length() > 0
+              : await file.length() == spec.bytes);
       final info = await LocalLlmEngine.info();
       final loaded = info?['loaded'] == true;
       final loadedPath = info?['path'] as String?;
@@ -417,7 +553,7 @@ class LocalModelManager extends ChangeNotifier {
       } else if (exists) {
         final length = await file.length();
         _received = length;
-        _total = spec.bytes;
+        _total = length;
         _phase = LocalModelPhase.downloaded;
         _error = null;
       } else {

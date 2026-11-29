@@ -6,6 +6,7 @@ import '../../core/theme/sakura_layout.dart';
 import '../../core/theme/sakura_tokens.dart';
 import '../../data/prefs.dart';
 import '../../data/shelf_sort.dart';
+import '../../ui/folder_picker_page.dart';
 
 /// 外观与书房风格工坊：4 套视觉艺术预设 + 7 项自由混搭特效 + 主题色。
 class AppearanceStudioPage extends StatelessWidget {
@@ -264,10 +265,183 @@ class AppearanceStudioPage extends StatelessWidget {
                             _toggleRow(
                               context,
                               title: '启动开屏插画动画',
-                              subtitle: '保留原版开屏插画与樱花入场；关闭后直达书架',
+                              subtitle: '保留动态开屏插画与樱花飘落；关闭后直达书架',
                               value: prefs.showSplashAnimation,
                               onChanged: prefs.setShowSplashAnimation,
                             ),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: () async {
+                                      final picked = await Navigator.of(context)
+                                          .push<List<String>>(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  const FolderPickerPage(
+                                                    mode: PickerMode.images,
+                                                    title: '选择开屏图片或 GIF',
+                                                  ),
+                                            ),
+                                          );
+                                      if (picked == null ||
+                                          picked.isEmpty ||
+                                          !context.mounted) {
+                                        return;
+                                      }
+                                      try {
+                                        await prefs.importCustomSplash(
+                                          picked.first,
+                                        );
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('已更换自定义开屏图，下次启动生效'),
+                                          ),
+                                        );
+                                      } catch (e) {
+                                        if (!context.mounted) return;
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                              SnackBar(content: Text('$e')),
+                                            );
+                                      }
+                                    },
+                                    icon: const Icon(
+                                      Icons.gif_box_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      prefs.customSplashPath.isEmpty
+                                          ? '自定义开屏图（支持 GIF）'
+                                          : '更换自定义开屏图',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                  if (prefs.customSplashPath.isNotEmpty)
+                                    TextButton(
+                                      onPressed: () =>
+                                          prefs.clearCustomSplash(),
+                                      child: const Text('恢复默认开屏'),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const Divider(height: 22),
+                            Text(
+                              '阅读背景自定义',
+                              style: TextStyle(
+                                color: sakura.inkPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '支持导入自定义背景图片或 GIF 动图，并自由调节阅读叠色浓度',
+                              style: TextStyle(
+                                color: sakura.inkSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: () async {
+                                    final picked = await Navigator.of(context)
+                                        .push<List<String>>(
+                                          MaterialPageRoute(
+                                            builder: (_) =>
+                                                const FolderPickerPage(
+                                                  mode: PickerMode.images,
+                                                  title: '选择阅读背景图 / GIF',
+                                                ),
+                                          ),
+                                        );
+                                    if (picked == null ||
+                                        picked.isEmpty ||
+                                        !context.mounted) {
+                                      return;
+                                    }
+                                    try {
+                                      await prefs.importReaderAsset(
+                                        picked.first,
+                                        font: false,
+                                      );
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            const SnackBar(
+                                              content: Text('已设置自定义阅读背景'),
+                                            ),
+                                          );
+                                    } catch (e) {
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(content: Text('$e')),
+                                          );
+                                    }
+                                  },
+                                  icon: const Icon(
+                                    Icons.wallpaper_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    prefs.customBackgroundPath.isEmpty
+                                        ? '导入阅读背景（支持 GIF）'
+                                        : '更换阅读背景',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                if (prefs.customBackgroundPath.isNotEmpty)
+                                  TextButton(
+                                    onPressed: prefs.clearReaderBackground,
+                                    child: const Text('清除阅读背景'),
+                                  ),
+                              ],
+                            ),
+                            if (prefs.customBackgroundPath.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Text(
+                                    '背景显色',
+                                    style: TextStyle(
+                                      color: sakura.inkSecondary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: Slider(
+                                      value: prefs.customBackgroundOpacity,
+                                      min: 0.08,
+                                      max: 0.85,
+                                      divisions: 15,
+                                      onChanged:
+                                          prefs.setCustomBackgroundOpacity,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${(prefs.customBackgroundOpacity * 100).round()}%',
+                                    style: TextStyle(
+                                      color: sakura.inkSecondary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ],
                         ),
                       ),

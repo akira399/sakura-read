@@ -1,13 +1,37 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import '../data/pet_store.dart';
 import 'widgets/sakura_petals.dart';
 
 const String kSplashArtAsset = 'assets/images/splash_reading_v2.jpg';
+
+ui.Image? predecodedSplashArt;
+
+Future<void> predecodeSplashArt(
+  Size logicalSize,
+  double devicePixelRatio,
+) async {
+  if (predecodedSplashArt != null) return;
+  final cacheWidth = splashArtCacheWidth(logicalSize, devicePixelRatio);
+  final data = await rootBundle.load(kSplashArtAsset);
+  final codec = await ui.instantiateImageCodec(
+    data.buffer.asUint8List(),
+    targetWidth: cacheWidth,
+  );
+  try {
+    final frame = await codec.getNextFrame();
+    predecodedSplashArt = frame.image;
+  } finally {
+    codec.dispose();
+  }
+}
 
 int splashArtCacheWidth(Size logicalSize, double devicePixelRatio) {
   final shortSide = math.min(logicalSize.width, logicalSize.height);
@@ -16,30 +40,21 @@ int splashArtCacheWidth(Size logicalSize, double devicePixelRatio) {
   return math.min(target, 900);
 }
 
-/// 冷启动开屏动画：樱花 logo「绽放」+ 标题浮现 + 花瓣飘落，最后淡出进入应用。
-///
-/// - 前面不再有静态 logo 阶段（原生闪屏只保留纯色底），直接进入绽放动画；
-/// - 仅在进程首次启动时播放一次，时长约 1.5s。
-///
-/// 性能要点（「开屏太卡」的修复）：
-/// - 开屏播放期间**不构建**下层页面：书架、封面解码、毛玻璃都在开屏结束前
-///   才挂载，避免首帧把整屏 UI 的构建/布局/光栅化都压在开屏的帧预算里；
-/// - 立绘不再逐帧改 `Opacity`（整屏 saveLayer 很贵），改成「不透明立绘 + 逐帧
-///   淡出的纯色/渐变蒙版」，蒙版是一块纯色 quad，混合成本极低；
-/// - 立绘的缩放变换放在 `RepaintBoundary` 外层，光栅缓存可复用；
-/// - 三个阶段各自只刷新自己的 [ValueNotifier]（绽放 / 文字 / 淡出），互不牵连。
+/// 冷启动开屏动画：樱花绽放 + 标题浮现 + 花瓣飘落（支持自定义图片 / GIF 动图），最后淡出进入应用。
 class SplashGate extends StatefulWidget {
   const SplashGate({
     super.key,
     required this.child,
     this.forcePlay = false,
     this.enabled = true,
-    this.duration = const Duration(milliseconds: 1500),
+    this.duration = const Duration(milliseconds: 2400),
+    this.customImagePath = '',
   });
 
   final Widget child;
   final bool enabled;
   final Duration duration;
+  final String customImagePath;
 
   /// 忽略「进程内只播一次」的限制，强制播一遍（测试 / 调试用）。
   @visibleForTesting
@@ -54,13 +69,7 @@ class _SplashGateState extends State<SplashGate>
   /// 每个进程只播放一次。
   static bool _played = false;
 
-  /// 单帧最多推进多少毫秒。
-  ///
-  /// 冷启动第一帧通常很慢（解码立绘、读设置、建库），引擎会把这段停顿一次性
-  /// 算进下一次帧回调的时间戳里 —— 下一帧直接跳 1 秒以上。AnimationController
-  /// 拿这个跳变去算进度，就会「一帧把整段动画播完」，表现出来就是开屏动画没了。
-  /// 所以这里不用 AnimationController 的帧时间戳，改为自己累加，并把单帧增量
-  /// 截断在 250ms 内：哪怕遇到再大的跳变，动画也只按正常速度往前走。
+  /// 单帧最多推进多少毫秒，避免冷启动首帧跳变瞬间播完整段动画。
   static const int _maxFrameStepMs = 250;
 
   /// 播到这个进度就把下层页面挂上来，开屏淡出时书架已准备就绪。
@@ -69,13 +78,13 @@ class _SplashGateState extends State<SplashGate>
   late bool _show = widget.forcePlay || (widget.enabled && !_played);
   bool _childMounted = false;
 
-  /// 绽放进度（0.55 → 1）：首帧直接透出看板娘开屏图，完全消除白屏等待。
+  /// 绽放进度（0.55 → 1）。
   final ValueNotifier<double> _bloom = ValueNotifier<double>(1);
 
-  /// 文字浮现用的原始进度 t：只在 20% ~ 70% 之间更新。
+  /// 文字浮现进度。
   final ValueNotifier<double> _text = ValueNotifier<double>(0);
 
-  /// 淡出进度（0 → 1）：只在最后 20% 的时间段里更新。
+  /// 淡出进度（0 → 1）。
   final ValueNotifier<double> _fade = ValueNotifier<double>(0);
 
   late final Ticker _ticker = createTicker(_onTick);
@@ -91,7 +100,6 @@ class _SplashGateState extends State<SplashGate>
       _bloom.value = 0.55;
       _ticker.start();
     } else {
-      // 进程内二次进入（没播开屏）：直接放行
       _played = true;
       petMarkSplashDone();
     }
@@ -100,7 +108,6 @@ class _SplashGateState extends State<SplashGate>
   @override
   void didUpdateWidget(covariant SplashGate oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 异步读取配置发现用户关闭了开屏动画时，立即收起开屏直接进书架
     if (!widget.forcePlay && !widget.enabled && _show) {
       _ticker.stop();
       _finish();
@@ -116,20 +123,19 @@ class _SplashGateState extends State<SplashGate>
     _accMs += delta > _maxFrameStepMs ? _maxFrameStepMs : delta;
     final t = (_accMs / _durationMs).clamp(0.0, 1.0);
 
-    // 分阶段刷新：同一时刻只有一个 ValueNotifier 在变，避免整屏重建。
-    if (t < .32) {
+    if (t < .24) {
       _bloom.value =
           0.55 +
-          0.45 * Curves.easeOutCubic.transform((t / .30).clamp(0.0, 1.0));
+          0.45 * Curves.easeOutCubic.transform((t / .22).clamp(0.0, 1.0));
     } else if (_bloom.value < 1) {
       _bloom.value = 1;
     }
-    if (t > .20 && t < .70) {
+    if (t > .15 && t < .78) {
       _text.value = t;
     }
-    if (t >= .80) {
+    if (t >= .84) {
       _fade.value = Curves.easeInOut.transform(
-        ((t - .80) / .20).clamp(0.0, 1.0),
+        ((t - .84) / .16).clamp(0.0, 1.0),
       );
     }
     if (!_childMounted && t >= _childMountAt) {
@@ -146,7 +152,7 @@ class _SplashGateState extends State<SplashGate>
     if (!_show) return;
     _childMounted = true;
     _bloom.value = 1;
-    final targetMs = (_durationMs * 0.82).round();
+    final targetMs = (_durationMs * 0.85).round();
     if (_accMs < targetMs) _accMs = targetMs;
     if (mounted) setState(() {});
   }
@@ -155,7 +161,12 @@ class _SplashGateState extends State<SplashGate>
     if (mounted) {
       setState(() => _show = false);
     }
-    // 开屏结束：通知桌宠宿主（桌宠要等开屏结束后才允许出现）
+    if (!widget.forcePlay) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        predecodedSplashArt?.dispose();
+        predecodedSplashArt = null;
+      });
+    }
     petMarkSplashDone();
   }
 
@@ -172,19 +183,20 @@ class _SplashGateState extends State<SplashGate>
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        // 开屏期间不构建应用本体：首帧只画开屏，帧预算全部给它。
         if (_childMounted || !_show) widget.child,
         if (_show)
           Positioned.fill(
-            // 开屏文字必须处于 Material 内：否则会继承 MaterialApp 的兜底文本
-            // 样式（该样式自带黄色双下划线，用于提示“文字未包在 Material 中”），
-            // 导致标题与副标题下方出现突兀的“双黄线”。透明 Material 不绘制内容。
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: _skip,
               child: Material(
                 type: MaterialType.transparency,
-                child: _SplashView(bloom: _bloom, text: _text, fade: _fade),
+                child: _SplashView(
+                  bloom: _bloom,
+                  text: _text,
+                  fade: _fade,
+                  customImagePath: widget.customImagePath,
+                ),
               ),
             ),
           ),
@@ -198,18 +210,19 @@ class _SplashView extends StatelessWidget {
     required this.bloom,
     required this.text,
     required this.fade,
+    required this.customImagePath,
   });
 
   final ValueListenable<double> bloom;
   final ValueListenable<double> text;
   final ValueListenable<double> fade;
+  final String customImagePath;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final mq = MediaQuery.of(context);
     final isLandscape = mq.size.width > mq.size.height;
-    // 立绘按屏幕短边像素宽与原图宽度取较小值解码，并与 main.dart 预解码缓存键一致。
     final cacheWidth = splashArtCacheWidth(mq.size, mq.devicePixelRatio);
 
     return ValueListenableBuilder<double>(
@@ -219,7 +232,6 @@ class _SplashView extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          // 底色（立绘未解码完成时可见）
           const Positioned.fill(child: _SplashBackdrop()),
           Positioned.fill(
             child: _SplashPhoto(
@@ -227,9 +239,9 @@ class _SplashView extends StatelessWidget {
               cacheWidth: cacheWidth,
               isDark: isDark,
               isLandscape: isLandscape,
+              customImagePath: customImagePath,
             ),
           ),
-          // 两页向两侧轻轻展开，露出阅读场景。
           Positioned.fill(
             child: IgnorePointer(
               child: ValueListenableBuilder<double>(
@@ -240,16 +252,14 @@ class _SplashView extends StatelessWidget {
               ),
             ),
           ),
-          // 夜间模式：给立绘罩一层暗色，保持全局一致的暗色体验
           if (isDark)
             Positioned.fill(
               child: IgnorePointer(
                 child: ColoredBox(color: Colors.black.withValues(alpha: .40)),
               ),
             ),
-          // 飘落的樱花
           const Positioned.fill(
-            child: IgnorePointer(child: SakuraPetals(count: 12, opacity: .5)),
+            child: IgnorePointer(child: SakuraPetals(count: 22, opacity: .72)),
           ),
           Align(
             alignment: isLandscape
@@ -257,13 +267,36 @@ class _SplashView extends StatelessWidget {
                 : const Alignment(0, -0.62),
             child: _SplashText(text: text, isDark: isDark),
           ),
+          Positioned(
+            right: 18,
+            bottom: mq.padding.bottom + 18,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.24),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Text(
+                  '轻触跳过',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-/// 纯渐变底色：静态内容，只光栅化一次。
 class _SplashBackdrop extends StatelessWidget {
   const _SplashBackdrop();
 
@@ -284,48 +317,74 @@ class _SplashBackdrop extends StatelessWidget {
   }
 }
 
-/// 立绘 + 绽放。
-///
-/// 立绘始终不透明地画（省掉整屏 saveLayer），「绽放」用一块覆盖在立绘上的
-/// 渐变蒙版淡出来实现——蒙版只是一次 quad 填充，成本远低于逐帧改透明度。
 class _SplashPhoto extends StatelessWidget {
   const _SplashPhoto({
     required this.bloom,
     required this.cacheWidth,
     required this.isDark,
     required this.isLandscape,
+    required this.customImagePath,
   });
 
   final ValueListenable<double> bloom;
   final int cacheWidth;
   final bool isDark;
   final bool isLandscape;
+  final String customImagePath;
+
+  bool get _hasValidCustom =>
+      customImagePath.isNotEmpty && File(customImagePath).existsSync();
+
+  bool get _isAnimatedImage {
+    final lower = customImagePath.toLowerCase();
+    return lower.endsWith('.gif') || lower.endsWith('.webp');
+  }
 
   @override
   Widget build(BuildContext context) {
+    final alignment = isLandscape ? const Alignment(0.45, 0) : Alignment.center;
+    final fit = isLandscape ? BoxFit.contain : BoxFit.cover;
+    final Widget art;
+    if (_hasValidCustom) {
+      art = Image.file(
+        File(customImagePath),
+        fit: fit,
+        alignment: alignment,
+        // 动图（GIF / animated WebP）不能设 cacheWidth，否则 Flutter 会把动图抽成静态首帧
+        cacheWidth: _isAnimatedImage ? null : cacheWidth,
+        filterQuality: FilterQuality.medium,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Image.asset(
+          kSplashArtAsset,
+          fit: fit,
+          alignment: alignment,
+          cacheWidth: cacheWidth,
+          filterQuality: FilterQuality.low,
+          gaplessPlayback: true,
+        ),
+      );
+    } else if (predecodedSplashArt != null) {
+      art = RawImage(
+        image: predecodedSplashArt,
+        fit: fit,
+        alignment: alignment,
+        filterQuality: FilterQuality.low,
+      );
+    } else {
+      art = Image.asset(
+        kSplashArtAsset,
+        fit: fit,
+        alignment: alignment,
+        cacheWidth: cacheWidth,
+        filterQuality: FilterQuality.low,
+        gaplessPlayback: true,
+      );
+    }
+
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        ValueListenableBuilder<double>(
-          valueListenable: bloom,
-          builder: (context, b, child) {
-            if (b >= 1) return child!;
-            // 缩放放在边界外层：光栅缓存可复用，只有变换矩阵在变。
-            return Transform.scale(scale: 1.07 - .07 * b, child: child);
-          },
-          child: RepaintBoundary(
-            child: Image.asset(
-              kSplashArtAsset,
-              fit: isLandscape ? BoxFit.contain : BoxFit.cover,
-              alignment: isLandscape
-                  ? const Alignment(0.45, 0)
-                  : Alignment.center,
-              cacheWidth: cacheWidth,
-              filterQuality: FilterQuality.low,
-              gaplessPlayback: true,
-            ),
-          ),
-        ),
+        RepaintBoundary(child: art),
         ValueListenableBuilder<double>(
           valueListenable: bloom,
           builder: (context, b, _) {
@@ -407,10 +466,10 @@ class _SplashText extends StatelessWidget {
       valueListenable: text,
       builder: (context, t, _) {
         final titleIn = Curves.easeOutCubic.transform(
-          ((t - .22) / .26).clamp(0.0, 1.0),
+          ((t - .15) / .24).clamp(0.0, 1.0),
         );
         final subIn = Curves.easeOutCubic.transform(
-          ((t - .36) / .26).clamp(0.0, 1.0),
+          ((t - .28) / .24).clamp(0.0, 1.0),
         );
         return Column(
           mainAxisSize: MainAxisSize.min,

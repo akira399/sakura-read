@@ -1138,7 +1138,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             Positioned.fill(
               child: IgnorePointer(
                 child: Opacity(
-                  opacity: .12,
+                  opacity: widget.prefs.customBackgroundOpacity.clamp(
+                    0.08,
+                    0.85,
+                  ),
                   child: Image.file(
                     File(widget.prefs.customBackgroundPath),
                     fit: BoxFit.cover,

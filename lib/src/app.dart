@@ -165,7 +165,8 @@ class SakuraApp extends StatelessWidget {
               prefs: prefs,
               child: SplashGate(
                 enabled: prefs.showSplashAnimation,
-                duration: const Duration(milliseconds: 650),
+                duration: const Duration(milliseconds: 2400),
+                customImagePath: prefs.customSplashPath,
                 child: HomePage(
                   store: store,
                   prefs: prefs,
