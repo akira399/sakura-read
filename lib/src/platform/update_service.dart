@@ -226,6 +226,25 @@ class UpdateService {
     final endpoints = _customEndpoints ?? checkEndpoints;
     if (endpoints.isEmpty) return UpdateCheckResult.failed('无可用检查端点');
 
+    if (_customEndpoints == null && raceCheckEndpoints) {
+      final primary = [
+        for (final e in endpoints)
+          if (!e.contains('ungh.cc')) e,
+      ];
+      final fallback = [
+        for (final e in endpoints)
+          if (e.contains('ungh.cc')) e,
+      ];
+      if (primary.isNotEmpty) {
+        final primaryResult = await _checkRacing(primary, currentVersion);
+        if (primaryResult.status != UpdateCheckStatus.failed ||
+            fallback.isEmpty) {
+          return primaryResult;
+        }
+        return _checkSequential(fallback, currentVersion);
+      }
+    }
+
     if (!raceCheckEndpoints || endpoints.length == 1) {
       return _checkSequential(endpoints, currentVersion);
     }
@@ -251,19 +270,30 @@ class UpdateService {
   ) async {
     final completer = Completer<UpdateCheckResult>();
     var remaining = endpoints.length;
+    var sawUpToDate = false;
     String? lastError;
 
     for (final endpoint in endpoints) {
       _fetchEndpoint(endpoint, currentVersion).then((attempt) {
         if (completer.isCompleted) return;
-        if (attempt.result != null) {
-          completer.complete(attempt.result!);
-          return;
+        final result = attempt.result;
+        if (result != null) {
+          if (result.status == UpdateCheckStatus.updateAvailable) {
+            completer.complete(result);
+            return;
+          }
+          if (result.status == UpdateCheckStatus.upToDate) {
+            sawUpToDate = true;
+          }
         }
         lastError = attempt.error ?? lastError;
         remaining--;
         if (remaining <= 0 && !completer.isCompleted) {
-          completer.complete(UpdateCheckResult.failed(lastError));
+          completer.complete(
+            sawUpToDate
+                ? UpdateCheckResult.upToDate()
+                : UpdateCheckResult.failed(lastError),
+          );
         }
       });
     }

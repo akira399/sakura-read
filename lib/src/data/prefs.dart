@@ -79,7 +79,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   bool bookUnfoldTransition = true;
   bool gyroHaloEnabled = true;
   int gyroHaloColor = 0xFFFFB7D5;
-  double gyroHaloIntensity = 0.45;
+  double gyroHaloIntensity = 0.65;
 
   static const List<(String, int)> gyroHaloPresets = [
     ('淡粉樱晕', 0xFFFFB7D5),
@@ -358,7 +358,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           gyroHaloColor =
               (data['gyroHaloColor'] as num?)?.toInt() ?? 0xFFFFB7D5;
           gyroHaloIntensity =
-              ((data['gyroHaloIntensity'] as num?)?.toDouble() ?? 0.45).clamp(
+              ((data['gyroHaloIntensity'] as num?)?.toDouble() ?? 0.65).clamp(
                 0.15,
                 1.0,
               );

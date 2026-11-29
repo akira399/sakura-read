@@ -147,17 +147,17 @@ class MainActivity : FlutterActivity() {
                     var smoothY = 0f
                     val listener = object : SensorEventListener {
                         override fun onSensorChanged(event: SensorEvent) {
-                            val gx = (event.values[0] / 9.81f).coerceIn(-1f, 1f)
-                            val gy = (event.values[1] / 9.81f).coerceIn(-1f, 1f)
-                            smoothX += (gx - smoothX) * 0.16f
-                            smoothY += (gy - smoothY) * 0.16f
+                            val gx = (event.values[0] / 5.5f).coerceIn(-1f, 1f)
+                            val gy = ((event.values[1] - 5.2f) / 5.0f).coerceIn(-1f, 1f)
+                            smoothX += (gx - smoothX) * 0.28f
+                            smoothY += (gy - smoothY) * 0.28f
                             sink.success(listOf(smoothX.toDouble(), smoothY.toDouble()))
                         }
 
                         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
                     }
                     motionSensorListener = listener
-                    mgr.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+                    mgr.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
                 }
 
                 override fun onCancel(arguments: Any?) {

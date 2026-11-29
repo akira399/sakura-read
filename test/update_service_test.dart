@@ -190,6 +190,29 @@ void main() {
       slow.complete(http.Response('timeout', 504));
     });
 
+    test('竞速模式：缓存节点抢先返回旧版本（upToDate）时继续等待其它节点的新版本', () async {
+      final fresh = Completer<http.Response>();
+      final svc = UpdateService(
+        raceCheckEndpoints: true,
+        endpoints: [
+          'https://stale-cdn.example/latest',
+          'https://fresh-mirror.example/latest',
+        ],
+        client: MockClient((req) async {
+          if (req.url.host == 'stale-cdn.example') {
+            return ok(_githubRelease(tag: 'v2.1.1'));
+          }
+          return fresh.future;
+        }),
+      );
+      final future = svc.check(currentVersion: '2.2.0');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      fresh.complete(ok(_githubRelease(tag: 'v2.2.1')));
+      final r = await future;
+      expect(r.status, UpdateCheckStatus.updateAvailable);
+      expect(r.info!.version, '2.2.1');
+    });
+
     test('全部端点失败：返回 failed（不抛异常）', () async {
       var hits = 0;
       final svc = UpdateService(

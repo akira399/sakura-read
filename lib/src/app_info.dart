@@ -18,7 +18,7 @@ class AppInfo {
   AppInfo._();
 
   /// 语义化版本（不含 build 号）。
-  static const String version = '2.2.1';
+  static const String version = '2.2.2';
 
   /// 作者。
   static const String author = 'akira399';
