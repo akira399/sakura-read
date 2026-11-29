@@ -231,6 +231,122 @@ void main() {
       }
     });
 
+    test('单文件多锚点 NCX 目录按锚点拆分为多章并支持按锚点回源提取', () {
+      const container =
+          '<?xml version="1.0"?>'
+          '<container version="1.0" '
+          'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+          '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+          'media-type="application/oebps-package+xml"/></rootfiles></container>';
+      const opf =
+          '<?xml version="1.0" encoding="utf-8"?>'
+          '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" '
+          'unique-identifier="bookid">'
+          '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+          '<dc:title>单文件分章书</dc:title>'
+          '<dc:creator>上野</dc:creator><dc:creator>宣</dc:creator>'
+          '</metadata>'
+          '<manifest>'
+          '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+          '<item id="body" href="text00000.html" media-type="application/xhtml+xml"/>'
+          '<item id="fig" href="fig.png" media-type="image/png"/>'
+          '</manifest>'
+          '<spine toc="ncx"><itemref idref="body"/></spine></package>';
+      const ncx =
+          '<?xml version="1.0" encoding="utf-8"?>'
+          '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+          '<navMap>'
+          '<navPoint id="n1" playOrder="1"><navLabel><text>前言</text></navLabel>'
+          '<content src="text00000.html#p1"/></navPoint>'
+          '<navPoint id="n2" playOrder="2"><navLabel><text>第 1 章</text></navLabel>'
+          '<content src="text00000.html#p2"/>'
+          '<navPoint id="n3" playOrder="3"><navLabel><text>1.1 小节</text></navLabel>'
+          '<content src="text00000.html#p3"/></navPoint>'
+          '</navPoint>'
+          '</navMap></ncx>';
+      const html =
+          '<html><body>'
+          '<h1 id="p1">前言</h1><p>这里是前言正文。</p>'
+          '<h1 id="p2">第 1 章</h1><p>第一章导语。</p><img src="fig.png"/>'
+          '<h2 id="p3">1.1 小节</h2><p>小节详细内容。</p>'
+          '</body></html>';
+
+      final archive = Archive();
+      void addStr(String p, String s) {
+        final b = utf8.encode(s);
+        archive.addFile(ArchiveFile(p, b.length, b));
+      }
+
+      addStr('META-INF/container.xml', container);
+      addStr('OEBPS/content.opf', opf);
+      addStr('OEBPS/toc.ncx', ncx);
+      addStr('OEBPS/text00000.html', html);
+      archive.addFile(
+        ArchiveFile('OEBPS/fig.png', testPngBytes.length, testPngBytes),
+      );
+      final epubBytes = Uint8List.fromList(ZipEncoder().encode(archive));
+
+      final parsed = EpubParser.parse(epubBytes);
+      expect(parsed.meta.author, '上野 宣');
+      expect(parsed.chapters.map((c) => c.title).toList(), [
+        '前言',
+        '第 1 章',
+        '1.1 小节',
+      ]);
+      expect(parsed.chapters.map((c) => c.href).toList(), [
+        'OEBPS/text00000.html#p1',
+        'OEBPS/text00000.html#p2',
+        'OEBPS/text00000.html#p3',
+      ]);
+      expect(parsed.chapters[0].text, contains('这里是前言正文'));
+      expect(parsed.chapters[0].text, isNot(contains('第一章导语')));
+      expect(parsed.chapters[1].images.length, 1);
+      expect(parsed.chapters[2].text, contains('小节详细内容'));
+      expect(parsed.chapters[2].text, isNot(contains('第一章导语')));
+
+      final tmpDir = Directory.systemTemp.createTempSync('sakura_epub_frag_');
+      try {
+        final epubFile = File('${tmpDir.path}/multi.epub')
+          ..writeAsBytesSync(epubBytes);
+        final sec2 = EpubParser.extractChapterFromFile(
+          epubFile.path,
+          'OEBPS/text00000.html#p2',
+        );
+        expect(sec2, isNotNull);
+        expect(sec2!.text, contains('第一章导语'));
+        expect(sec2.text, isNot(contains('小节详细内容')));
+        expect(sec2.images.length, 1);
+      } finally {
+        tmpDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('实书《图解HTTP》完整识别多级 NCX 锚点目录与插图', () {
+      final path =
+          r'c:\Users\xiy\Downloads\图解HTTP (HTTPの教科書) (上野宣) (z-library.sk, 1lib.sk,.epub';
+      final file = File(path);
+      if (!file.existsSync()) return;
+      final parsed = EpubParser.parse(file.readAsBytesSync());
+      final titles = parsed.chapters.map((c) => c.title).toList();
+      final totalImages = parsed.chapters.fold<int>(
+        0,
+        (sum, c) => sum + c.images.length,
+      );
+      expect(parsed.meta.author, contains('上野'));
+      expect(parsed.meta.author, contains('宣'));
+      expect(parsed.chapters.length, greaterThanOrEqualTo(70));
+      expect(titles, containsAll(['译者序', '前言', '致谢']));
+      expect(
+        titles.any((t) => t.contains('第 1 章') && t.contains('了解 Web 及网络基础')),
+        isTrue,
+      );
+      expect(
+        titles.any((t) => t.contains('1.1') && t.contains('使用 HTTP 协议访问 Web')),
+        isTrue,
+      );
+      expect(totalImages, greaterThan(0));
+    });
+
     test('相对路径越界 / 缺失图片退化成文字占位，不抛异常', () {
       final r = EpubParser.parse(buildEpubWithImage());
       final ch = r.chapters.single;

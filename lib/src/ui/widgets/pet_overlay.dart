@@ -63,7 +63,7 @@ const _petPoutSnackLines = [
 class _PetOverlayState extends State<PetOverlay>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   static const double _size = 76;
-  static const double _dockPeekHide = 34;
+  static const double _dockPeekHide = 26;
 
   late final AnimationController _celebrate;
   late final AnimationController _hearts;

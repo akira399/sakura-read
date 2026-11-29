@@ -142,81 +142,16 @@ class EpubParser {
     final opfDir = _dirName(opfPath);
 
     // 2. OPF：元数据 / manifest / spine
-    final XmlDocument opf;
-    try {
-      opf = XmlDocument.parse(opfStr);
-    } catch (_) {
-      throw EpubException('OPF 文件格式错误');
-    }
+    final opf = _parseOpf(opfStr);
     final meta = _parseMetadata(opf);
+    final parsedOpf = _readManifestAndSpine(opf, opfDir);
+    final manifest = parsedOpf.manifest;
+    final tocId = parsedOpf.tocId;
+    final spineRefs = parsedOpf.spineRefs;
 
-    final manifest = <String, _ManifestItem>{};
-    for (final e in opf.descendants.whereType<XmlElement>()) {
-      if (e.name.local != 'item') continue;
-      final id = e.getAttribute('id');
-      final href = e.getAttribute('href');
-      if (id == null || href == null) continue;
-      manifest[id] = _ManifestItem(
-        id: id,
-        href: _resolvePath(opfDir, href),
-        mediaType: e.getAttribute('media-type') ?? '',
-        properties: e.getAttribute('properties') ?? '',
-      );
-    }
-
-    XmlElement? spineEl;
-    for (final e in opf.descendants.whereType<XmlElement>()) {
-      if (e.name.local == 'spine') {
-        spineEl = e;
-        break;
-      }
-    }
-    final tocId = spineEl?.getAttribute('toc');
-    final spineRefs = <String>[];
-    if (spineEl != null) {
-      for (final e in spineEl.descendants.whereType<XmlElement>()) {
-        if (e.name.local != 'itemref') continue;
-        final idref = e.getAttribute('idref');
-        if (idref != null && manifest.containsKey(idref)) {
-          spineRefs.add(manifest[idref]!.href);
-        }
-      }
-    }
-
-    // 3. 目录标题：优先 EPUB3 nav，其次 EPUB2 NCX，再次任意 ncx
-    final tocTitles = <String, String>{};
-    _ManifestItem? navItem;
-    for (final item in manifest.values) {
-      if (_props(item).contains('nav')) {
-        navItem = item;
-        break;
-      }
-    }
-    if (navItem != null) {
-      final navStr = _readString(archive, navItem.href);
-      if (navStr != null) {
-        _collectNavTitles(navStr, _dirName(navItem.href), tocTitles);
-      }
-    }
-    if (tocTitles.isEmpty && tocId != null && manifest.containsKey(tocId)) {
-      final ncx = manifest[tocId]!;
-      final ncxStr = _readString(archive, ncx.href);
-      if (ncxStr != null) {
-        _collectNcxTitles(ncxStr, _dirName(ncx.href), tocTitles);
-      }
-    }
-    if (tocTitles.isEmpty) {
-      for (final item in manifest.values) {
-        final lower = item.href.toLowerCase();
-        if (item.mediaType.contains('dtbncx') || lower.endsWith('.ncx')) {
-          final s = _readString(archive, item.href);
-          if (s != null) {
-            _collectNcxTitles(s, _dirName(item.href), tocTitles);
-            if (tocTitles.isNotEmpty) break;
-          }
-        }
-      }
-    }
+    // 3. 目录标题与页内锚点列表：优先 EPUB3 nav，其次 EPUB2 NCX，再次任意 ncx
+    final toc = _collectTocData(archive, manifest, tocId);
+    final tocTitles = toc.titles;
 
     // 4. 封面
     Uint8List? coverBytes;
@@ -271,7 +206,7 @@ class EpubParser {
       }
     }
 
-    // 5. 章节正文（含插图提取）
+    // 5. 章节正文（含单文件多锚点拆分与插图提取）
     final chapters = <EpubChapter>[];
     var index = 0;
     for (final href in spineRefs) {
@@ -281,6 +216,23 @@ class EpubParser {
       final htmlStr = _entryString(entry);
       if (htmlStr == null || htmlStr.trim().isEmpty) continue;
       final chapterDir = _dirName(href);
+      final fileEntries = toc.entriesByFile[href];
+      if (fileEntries != null && _hasMultipleFragments(fileEntries)) {
+        final split = _extractSectionsByAnchors(
+          htmlStr,
+          fileHref: href,
+          entries: fileEntries,
+          fallbackTitle: tocTitles[href] ?? _fallbackTitle(htmlStr) ?? '前言',
+          chapterDir: chapterDir,
+          opfDir: opfDir,
+          archive: archive,
+        );
+        if (split.length >= 2) {
+          chapters.addAll(split);
+          index += split.length;
+          continue;
+        }
+      }
       final extracted = _extractTextWithImages(
         htmlStr,
         chapterDir: chapterDir,
@@ -318,18 +270,61 @@ class EpubParser {
       final bytes = File(epubPath).readAsBytesSync();
       final archive = ZipDecoder().decodeBytes(bytes, verify: false);
       var opfDir = '';
+      _TocData? toc;
+      final hashIdx = href.indexOf('#');
+      final baseHref = hashIdx < 0 ? href : href.substring(0, hashIdx);
+      final fragment = hashIdx < 0
+          ? ''
+          : _decodePath(href.substring(hashIdx + 1).trim());
+
       final container = _readString(archive, 'META-INF/container.xml');
       if (container != null) {
         final opfPath = _rootFilePath(container);
-        if (opfPath != null) opfDir = _dirName(opfPath);
+        if (opfPath != null) {
+          opfDir = _dirName(opfPath);
+          if (fragment.isNotEmpty) {
+            final opfStr = _readString(archive, opfPath);
+            if (opfStr != null) {
+              final opf = _parseOpf(opfStr);
+              final parsedOpf = _readManifestAndSpine(opf, opfDir);
+              toc = _collectTocData(
+                archive,
+                parsedOpf.manifest,
+                parsedOpf.tocId,
+              );
+            }
+          }
+        }
       }
-      var entry = _findEntry(archive, href);
+      var entry = _findEntry(archive, baseHref);
       if (entry == null && opfDir.isNotEmpty) {
-        entry = _findEntry(archive, _resolvePath(opfDir, href));
+        entry = _findEntry(archive, _resolvePath(opfDir, baseHref));
       }
       if (entry == null || !entry.isFile) return null;
       final htmlStr = _entryString(entry);
       if (htmlStr == null) return null;
+      if (fragment.isNotEmpty && toc != null) {
+        final resolvedHref = _resolvePath('', entry.name);
+        final fileEntries =
+            toc.entriesByFile[resolvedHref] ?? toc.entriesByFile[baseHref];
+        if (fileEntries != null && _hasMultipleFragments(fileEntries)) {
+          final split = _extractSectionsByAnchors(
+            htmlStr,
+            fileHref: resolvedHref,
+            entries: fileEntries,
+            fallbackTitle: toc.titles[resolvedHref] ?? '前言',
+            chapterDir: _dirName(entry.name),
+            opfDir: opfDir,
+            archive: archive,
+          );
+          final targetSuffix = '#$fragment';
+          for (final ch in split) {
+            if (ch.href.endsWith(targetSuffix)) {
+              return (text: ch.text, images: ch.images);
+            }
+          }
+        }
+      }
       return _extractTextWithImages(
         htmlStr,
         chapterDir: _dirName(entry.name),
@@ -391,6 +386,55 @@ class EpubParser {
     return result;
   }
 
+  /// 按目录锚点顺序在单次 DOM 遍历中把单文件 EPUB 拆分成多章。
+  static List<EpubChapter> _extractSectionsByAnchors(
+    String htmlSource, {
+    required String fileHref,
+    required List<_TocEntry> entries,
+    required String fallbackTitle,
+    required String chapterDir,
+    required String opfDir,
+    required Archive? archive,
+  }) {
+    dom.Document doc;
+    try {
+      doc = html_parser.parse(htmlSource);
+    } catch (_) {
+      return const [];
+    }
+    final anchorMap = <String, _TocEntry>{};
+    for (final e in entries) {
+      if (e.fragment.isNotEmpty) {
+        anchorMap.putIfAbsent(e.fragment, () => e);
+      }
+    }
+    if (anchorMap.length < 2) return const [];
+
+    var chapters = _walkSections(
+      doc,
+      fileHref: fileHref,
+      anchorMap: anchorMap,
+      fallbackTitle: fallbackTitle,
+      chapterDir: chapterDir,
+      opfDir: opfDir,
+      archive: archive,
+      skipHidden: true,
+    );
+    if (chapters.isEmpty) {
+      chapters = _walkSections(
+        doc,
+        fileHref: fileHref,
+        anchorMap: anchorMap,
+        fallbackTitle: fallbackTitle,
+        chapterDir: chapterDir,
+        opfDir: opfDir,
+        archive: archive,
+        skipHidden: false,
+      );
+    }
+    return chapters;
+  }
+
   static ({String text, List<EpubImage> images}) _walkDocument(
     dom.Document doc, {
     required String chapterDir,
@@ -398,8 +442,37 @@ class EpubParser {
     required Archive? archive,
     required bool skipHidden,
   }) {
-    final out = <String>[];
-    final images = <EpubImage>[];
+    final sections = _walkSections(
+      doc,
+      fileHref: '',
+      anchorMap: const {},
+      fallbackTitle: '',
+      chapterDir: chapterDir,
+      opfDir: opfDir,
+      archive: archive,
+      skipHidden: skipHidden,
+    );
+    if (sections.isEmpty) return (text: '', images: const []);
+    return (text: sections.first.text, images: sections.first.images);
+  }
+
+  static List<EpubChapter> _walkSections(
+    dom.Document doc, {
+    required String fileHref,
+    required Map<String, _TocEntry> anchorMap,
+    required String fallbackTitle,
+    required String chapterDir,
+    required String opfDir,
+    required Archive? archive,
+    required bool skipHidden,
+  }) {
+    final chapters = <EpubChapter>[];
+    var out = <String>[];
+    var images = <EpubImage>[];
+    var currentHref = fileHref;
+    var currentTitle = fallbackTitle;
+    var matchedAnchors = 0;
+    final consumedAnchors = <String>{};
     final usedNames = <String>{};
     final buf = StringBuffer();
     var preDepth = 0;
@@ -430,6 +503,36 @@ class EpubParser {
         }
       }
       if (s.isNotEmpty) out.add(s);
+    }
+
+    void commitSection() {
+      flush();
+      final text = out.join('\n');
+      if (text.trim().isNotEmpty || images.isNotEmpty) {
+        chapters.add(
+          EpubChapter(
+            href: currentHref,
+            title: currentTitle,
+            text: text,
+            images: images,
+          ),
+        );
+      }
+      out = <String>[];
+      images = <EpubImage>[];
+    }
+
+    _TocEntry? matchAnchor(dom.Element node) {
+      if (anchorMap.isEmpty) return null;
+      for (final attr in const ['id', 'name']) {
+        final raw = node.attributes[attr]?.trim();
+        if (raw == null || raw.isEmpty) continue;
+        final hit = anchorMap[raw];
+        if (hit != null && consumedAnchors.add(raw)) {
+          return hit;
+        }
+      }
+      return null;
     }
 
     String uniqueName(String rawName, {int? entryIndex}) {
@@ -553,6 +656,13 @@ class EpubParser {
         final name = node.localName?.toLowerCase() ?? '';
         if (name == 'script' || name == 'style' || name == 'head') return;
         if (skipHidden && _isHiddenElement(node)) return;
+        final anchorEntry = matchAnchor(node);
+        if (anchorEntry != null) {
+          matchedAnchors++;
+          commitSection();
+          currentHref = '$fileHref#${anchorEntry.fragment}';
+          currentTitle = anchorEntry.title;
+        }
         if (name == 'br') {
           buf.write(preDepth > 0 ? '\n' : '\u0002');
           return;
@@ -587,8 +697,11 @@ class EpubParser {
     }
 
     walk(doc);
-    flush();
-    return (text: out.join('\n'), images: images);
+    commitSection();
+    if (anchorMap.isNotEmpty && matchedAnchors < 2) {
+      return const [];
+    }
+    return chapters;
   }
 
   static bool _isHiddenElement(dom.Element node) {
@@ -667,25 +780,142 @@ class EpubParser {
 
   // ---------- OPF / 目录解析 ----------
 
+  static XmlDocument _parseOpf(String opfStr) {
+    try {
+      return XmlDocument.parse(opfStr);
+    } catch (_) {
+      throw EpubException('OPF 文件格式错误');
+    }
+  }
+
+  static ({
+    Map<String, _ManifestItem> manifest,
+    String? tocId,
+    List<String> spineRefs,
+  })
+  _readManifestAndSpine(XmlDocument opf, String opfDir) {
+    final manifest = <String, _ManifestItem>{};
+    for (final e in opf.descendants.whereType<XmlElement>()) {
+      if (e.name.local != 'item') continue;
+      final id = e.getAttribute('id');
+      final href = e.getAttribute('href');
+      if (id == null || href == null) continue;
+      manifest[id] = _ManifestItem(
+        id: id,
+        href: _resolvePath(opfDir, href),
+        mediaType: e.getAttribute('media-type') ?? '',
+        properties: e.getAttribute('properties') ?? '',
+      );
+    }
+    XmlElement? spineEl;
+    for (final e in opf.descendants.whereType<XmlElement>()) {
+      if (e.name.local == 'spine') {
+        spineEl = e;
+        break;
+      }
+    }
+    final tocId = spineEl?.getAttribute('toc');
+    final spineRefs = <String>[];
+    if (spineEl != null) {
+      for (final e in spineEl.descendants.whereType<XmlElement>()) {
+        if (e.name.local != 'itemref') continue;
+        final idref = e.getAttribute('idref');
+        if (idref != null && manifest.containsKey(idref)) {
+          spineRefs.add(manifest[idref]!.href);
+        }
+      }
+    }
+    return (manifest: manifest, tocId: tocId, spineRefs: spineRefs);
+  }
+
+  static _TocData _collectTocData(
+    Archive archive,
+    Map<String, _ManifestItem> manifest,
+    String? tocId,
+  ) {
+    final titles = <String, String>{};
+    final entriesByFile = <String, List<_TocEntry>>{};
+    _ManifestItem? navItem;
+    for (final item in manifest.values) {
+      if (_props(item).contains('nav')) {
+        navItem = item;
+        break;
+      }
+    }
+    if (navItem != null) {
+      final navStr = _readString(archive, navItem.href);
+      if (navStr != null) {
+        _collectNavEntries(
+          navStr,
+          _dirName(navItem.href),
+          titles,
+          entriesByFile,
+        );
+      }
+    }
+    if (titles.isEmpty && tocId != null && manifest.containsKey(tocId)) {
+      final ncx = manifest[tocId]!;
+      final ncxStr = _readString(archive, ncx.href);
+      if (ncxStr != null) {
+        _collectNcxEntries(ncxStr, _dirName(ncx.href), titles, entriesByFile);
+      }
+    }
+    if (titles.isEmpty) {
+      for (final item in manifest.values) {
+        final lower = item.href.toLowerCase();
+        if (item.mediaType.contains('dtbncx') || lower.endsWith('.ncx')) {
+          final s = _readString(archive, item.href);
+          if (s != null) {
+            _collectNcxEntries(s, _dirName(item.href), titles, entriesByFile);
+            if (titles.isNotEmpty) break;
+          }
+        }
+      }
+    }
+    return _TocData(titles: titles, entriesByFile: entriesByFile);
+  }
+
+  static bool _hasMultipleFragments(List<_TocEntry> entries) {
+    final seen = <String>{};
+    for (final e in entries) {
+      if (e.fragment.isNotEmpty && seen.add(e.fragment)) {
+        if (seen.length >= 2) return true;
+      }
+    }
+    return false;
+  }
+
+  static String _extractFragment(String href) {
+    final hash = href.indexOf('#');
+    if (hash < 0) return '';
+    return _decodePath(href.substring(hash + 1).trim());
+  }
+
   static EpubMeta _parseMetadata(XmlDocument opf) {
     final meta = EpubMeta();
+    final authors = <String>[];
     for (final e in opf.descendants.whereType<XmlElement>()) {
       final local = e.name.local;
       if (local == 'title' && meta.title.isEmpty) {
         meta.title = e.innerText.trim();
-      } else if (local == 'creator' && meta.author.isEmpty) {
-        meta.author = e.innerText.trim();
+      } else if (local == 'creator') {
+        final a = e.innerText.trim();
+        if (a.isNotEmpty && !authors.contains(a)) {
+          authors.add(a);
+        }
       } else if (local == 'description' && meta.intro.isEmpty) {
         meta.intro = e.innerText.replaceAll(RegExp(r'<[^>]+>'), ' ').trim();
       }
     }
+    meta.author = authors.join(' ');
     return meta;
   }
 
-  static void _collectNavTitles(
+  static void _collectNavEntries(
     String navStr,
     String navDir,
-    Map<String, String> out,
+    Map<String, String> outTitles,
+    Map<String, List<_TocEntry>> outEntriesByFile,
   ) {
     final doc = html_parser.parse(navStr);
     final anchors = <dom.Element>[];
@@ -705,20 +935,25 @@ class EpubParser {
       if (href == null || href.isEmpty || title.isEmpty) continue;
       final resolved = _resolvePath(navDir, href);
       if (resolved.isEmpty) continue;
+      final fragment = _extractFragment(href);
+      (outEntriesByFile[resolved] ??= <_TocEntry>[]).add(
+        _TocEntry(fileHref: resolved, fragment: fragment, title: title),
+      );
       if (!href.contains('#')) {
         if (exactKeys.add(resolved)) {
-          out[resolved] = title;
+          outTitles[resolved] = title;
         }
       } else {
-        out.putIfAbsent(resolved, () => title);
+        outTitles.putIfAbsent(resolved, () => title);
       }
     }
   }
 
-  static void _collectNcxTitles(
+  static void _collectNcxEntries(
     String ncxStr,
     String ncxDir,
-    Map<String, String> out,
+    Map<String, String> outTitles,
+    Map<String, List<_TocEntry>> outEntriesByFile,
   ) {
     XmlDocument doc;
     try {
@@ -731,22 +966,32 @@ class EpubParser {
       if (np.name.local != 'navPoint') continue;
       String? title;
       String? src;
-      for (final d in np.descendants.whereType<XmlElement>()) {
-        if (title == null && d.name.local == 'text') title = d.innerText.trim();
-        if (src == null && d.name.local == 'content') {
-          src = d.getAttribute('src');
+      for (final child in np.children.whereType<XmlElement>()) {
+        if (child.name.local == 'navLabel' && title == null) {
+          for (final tEl in child.descendants.whereType<XmlElement>()) {
+            if (tEl.name.local == 'text') {
+              title = tEl.innerText.trim();
+              break;
+            }
+          }
+        } else if (child.name.local == 'content' && src == null) {
+          src = child.getAttribute('src');
         }
       }
       if (title != null && title.isNotEmpty && src != null && src.isNotEmpty) {
         final t = title;
         final resolved = _resolvePath(ncxDir, src);
         if (resolved.isEmpty) continue;
+        final fragment = _extractFragment(src);
+        (outEntriesByFile[resolved] ??= <_TocEntry>[]).add(
+          _TocEntry(fileHref: resolved, fragment: fragment, title: t),
+        );
         if (!src.contains('#')) {
           if (exactKeys.add(resolved)) {
-            out[resolved] = t;
+            outTitles[resolved] = t;
           }
         } else {
-          out.putIfAbsent(resolved, () => t);
+          outTitles.putIfAbsent(resolved, () => t);
         }
       }
     }
@@ -889,4 +1134,23 @@ class _ManifestItem {
   final String href;
   final String mediaType;
   final String properties;
+}
+
+class _TocEntry {
+  const _TocEntry({
+    required this.fileHref,
+    required this.fragment,
+    required this.title,
+  });
+
+  final String fileHref;
+  final String fragment;
+  final String title;
+}
+
+class _TocData {
+  const _TocData({required this.titles, required this.entriesByFile});
+
+  final Map<String, String> titles;
+  final Map<String, List<_TocEntry>> entriesByFile;
 }
