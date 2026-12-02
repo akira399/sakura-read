@@ -332,6 +332,24 @@ class SakuraDatabase {
     await _db.update('books', values, where: 'id = ?', whereArgs: [id]);
   }
 
+  /// 更新书籍封面路径与生成状态，确保在线/手动更换封面重启后仍保留。
+  Future<void> updateBookCover({
+    required String id,
+    required String? coverPath,
+    required bool generatedCover,
+  }) async {
+    await _db.update(
+      'books',
+      {
+        'cover_path': coverPath,
+        'generated_cover': generatedCover ? 1 : 0,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   /// 删除书籍并级联清理章节与批注。
   Future<void> deleteBook(String id) async {
     await _db.transaction((txn) async {
@@ -496,6 +514,7 @@ class SakuraDatabase {
   static BookFormat _parseFormat(String? raw) => switch (raw) {
     'epub' => BookFormat.epub,
     'online' => BookFormat.online,
+    'ebook' => BookFormat.ebook,
     _ => BookFormat.txt,
   };
 }

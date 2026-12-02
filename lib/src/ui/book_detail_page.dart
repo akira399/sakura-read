@@ -197,10 +197,11 @@ class _BookDetailPageState extends State<BookDetailPage> {
       final target =
           '${store.coverDir.path}/${_book!.id}-${DateTime.now().microsecondsSinceEpoch}.img';
       await src.copy(target);
-      _book!
-        ..coverPath = target
-        ..generatedCover = false;
-      await store.flush();
+      await store.updateCover(
+        _book!.id,
+        coverPath: target,
+        generatedCover: false,
+      );
       if (mounted) setState(() {});
     } catch (_) {
       if (mounted) {
@@ -231,10 +232,11 @@ class _BookDetailPageState extends State<BookDetailPage> {
     if (savedPath == null || !mounted) return;
     final current = _book;
     if (current == null) return;
-    current
-      ..coverPath = savedPath
-      ..generatedCover = false;
-    await store.flush();
+    await store.updateCover(
+      current.id,
+      coverPath: savedPath,
+      generatedCover: false,
+    );
     if (!mounted) return;
     setState(() {});
     ScaffoldMessenger.of(context)
@@ -244,10 +246,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
   Future<void> _resetCover() async {
     final book = _book;
     if (book == null) return;
-    book
-      ..coverPath = null
-      ..generatedCover = true;
-    await store.flush();
+    await store.updateCover(book.id, coverPath: null, generatedCover: true);
     if (mounted) setState(() {});
   }
 
@@ -257,29 +256,35 @@ class _BookDetailPageState extends State<BookDetailPage> {
     final hasCustomCover = book.coverPath != null && !book.generatedCover;
     final choice = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.public_rounded),
-              title: const Text('在线搜索各书源封面'),
-              subtitle: const Text('从已启用书源搜集本书封面候选'),
-              onTap: () => Navigator.pop(ctx, 'online'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('从本地图片选择封面'),
-              onTap: () => Navigator.pop(ctx, 'local'),
-            ),
-            if (hasCustomCover)
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.restore_rounded),
-                title: const Text('恢复默认封面'),
-                onTap: () => Navigator.pop(ctx, 'reset'),
+                leading: const Icon(Icons.public_rounded),
+                title: const Text('在线搜索各书源封面'),
+                subtitle: const Text('从已启用书源搜集本书封面候选'),
+                onTap: () => Navigator.pop(ctx, 'online'),
               ),
-          ],
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('从本地图片选择封面'),
+                onTap: () => Navigator.pop(ctx, 'local'),
+              ),
+              if (hasCustomCover)
+                ListTile(
+                  leading: const Icon(Icons.restore_rounded),
+                  title: const Text('恢复默认封面'),
+                  onTap: () => Navigator.pop(ctx, 'reset'),
+                ),
+            ],
+          ),
         ),
       ),
     );

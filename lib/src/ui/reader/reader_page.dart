@@ -418,7 +418,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         '${chapterIndex}_${widget.prefs.paragraphIndent}_${purifier.hashCode}';
     final cached = _cache.getProcessedText(key);
     if (cached != null) return cached;
-    var text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    var text = raw
+        .replaceAll('\uFEFF', '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
     if (purifier != null) {
       text = purifier(
         text,
@@ -426,43 +429,52 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         sourceUrl: _book?.sourceUrl,
       );
     }
-    if (widget.prefs.paragraphIndent) {
-      final lines = text.split('\n');
-      for (var i = 0; i < lines.length; i++) {
-        final line = lines[i];
-        if (line.trim().isEmpty) continue;
-        if (line.startsWith('　') ||
-            line.startsWith('［') ||
-            line.startsWith(EpubParser.imageMarkerPrefix)) {
-          continue;
-        }
-        lines[i] = '　　$line';
+    final title = (_book?.chapters[chapterIndex].title ?? '').trim();
+    String squash(String s) => s.replaceAll(RegExp(r'[\s\u3000]+'), '');
+    final t = squash(title);
+    final probe = t.length < 6 ? t : t.substring(0, 6);
+
+    final rawLines = text.split('\n');
+    final normalized = <String>[];
+    var seenFirstText = false;
+    var hasTitleAtHead = false;
+    for (final rawLine in rawLines) {
+      final trimmed = rawLine.replaceAll(
+        RegExp(r'^[ \t\u00A0\u3000]+|[ \t\u00A0\u3000]+$'),
+        '',
+      );
+      if (trimmed.isEmpty) continue;
+      if (trimmed.startsWith(EpubParser.imageMarkerPrefix)) {
+        normalized.add(trimmed);
+        continue;
       }
-      text = lines.join('\n');
+      var line = trimmed;
+      final isFirstText = !seenFirstText;
+      if (isFirstText) {
+        seenFirstText = true;
+        hasTitleAtHead = probe.isNotEmpty && squash(line).startsWith(probe);
+      }
+      final isHeadingLine = isFirstText && hasTitleAtHead;
+      if (widget.prefs.paragraphIndent &&
+          !isHeadingLine &&
+          !line.startsWith('［')) {
+        line = '　　$line';
+      }
+      normalized.add(line);
+      if (isHeadingLine) {
+        normalized.add('');
+      }
     }
+    text = normalized.join('\n');
+
     // 章节标题：在线阅读的正文容器不含标题、部分 EPUB 也不含 →
     // 正文开头若找不到标题，就在文首补一行（纯图片章节不补，免得遮挡插图/封面）。
     final hasProse = text
         .replaceAll(RegExp('\u0001IMG:[^\u0001]*\u0001'), '')
         .trim()
         .isNotEmpty;
-    final title = (_book?.chapters[chapterIndex].title ?? '').trim();
-    if (hasProse && title.isNotEmpty && text.isNotEmpty) {
-      final head = text
-          .split('\n')
-          .firstWhere(
-            (l) =>
-                l.trim().isNotEmpty &&
-                !l.trim().startsWith(EpubParser.imageMarkerPrefix),
-            orElse: () => '',
-          );
-      String squash(String s) => s.replaceAll(RegExp(r'[\s\u3000]+'), '');
-      final h = squash(head);
-      final t = squash(title);
-      final probe = t.length < 6 ? t : t.substring(0, 6);
-      if (probe.isNotEmpty && !h.startsWith(probe)) {
-        text = '$title\n\n$text';
-      }
+    if (hasProse && title.isNotEmpty && text.isNotEmpty && !hasTitleAtHead) {
+      text = '$title\n\n$text';
     }
     _cache.putProcessedText(key, text);
     return text;

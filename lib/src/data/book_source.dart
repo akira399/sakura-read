@@ -108,6 +108,10 @@ class EpubBookContent implements BookContent {
       }
     } catch (_) {}
 
+    if (book.format == BookFormat.ebook) {
+      return '';
+    }
+
     _refreshedChapters.add(index);
     final href = book.chapters[index].href ?? '';
     final fresh = await compute(_extractEpubChapterIsolate, {
@@ -215,6 +219,7 @@ BookContent createBookContent(
     case BookFormat.txt:
       return TxtBookContent(book);
     case BookFormat.epub:
+    case BookFormat.ebook:
       return EpubBookContent(book, store);
     case BookFormat.online:
       return OnlineBookContent(

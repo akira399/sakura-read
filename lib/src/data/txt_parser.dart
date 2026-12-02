@@ -122,6 +122,30 @@ class TxtParser {
       }
     }
     if (markers.length < 2) {
+      // 兜底：部分排版把「　　第一章」也加了段首缩进；仅当未缩进扫描没找到目录时放宽此限制
+      final indentedMarkers = <_Marker>[];
+      var pos = 0;
+      while (pos <= text.length) {
+        var end = text.indexOf('\n', pos);
+        if (end == -1) end = text.length;
+        final trimmed = text.substring(pos, end).trim();
+        if (trimmed.isNotEmpty &&
+            trimmed.length <= _maxHeadingLineLength &&
+            _looksLikeTitle(trimmed)) {
+          indentedMarkers.add(
+            _Marker(title: _normalizeTitle(trimmed), start: pos),
+          );
+        }
+        if (end >= text.length) break;
+        pos = end + 1;
+      }
+      if (indentedMarkers.length >= 2) {
+        markers
+          ..clear()
+          ..addAll(indentedMarkers);
+      }
+    }
+    if (markers.length < 2) {
       // 没识别出章节：整篇一章
       return [ChapterRefLike(title: '全文', start: 0, end: text.length)];
     }
@@ -236,17 +260,32 @@ class TxtParser {
       return (text: be, encoding: 'utf-16be');
     }
 
-    // GBK
+    // GBK 与 UTF-8 容错坏字符对比：哪怕个别字节异常也优先选中坏字符更少的编码
+    String? gbkText;
     try {
-      final text = gbk.decode(bytes);
-      if (!text.contains('\uFFFD')) {
-        return (text: text, encoding: 'gbk');
-      }
+      gbkText = gbk.decode(bytes, allowMalformed: true);
     } catch (_) {
-      // 继续兜底
+      gbkText = null;
+    }
+    final utf8Text = utf8.decode(bytes, allowMalformed: true);
+    if (gbkText != null) {
+      final gbkBad = _replacementCount(gbkText);
+      final utf8Bad = _replacementCount(utf8Text);
+      if (gbkBad == 0 || gbkBad < utf8Bad) {
+        return (text: gbkText, encoding: 'gbk');
+      }
     }
 
-    return (text: utf8.decode(bytes, allowMalformed: true), encoding: 'utf-8');
+    return (text: utf8Text, encoding: 'utf-8');
+  }
+
+  static int _replacementCount(String text) {
+    final limit = text.length > 65536 ? 65536 : text.length;
+    var count = 0;
+    for (var i = 0; i < limit; i++) {
+      if (text.codeUnitAt(i) == 0xFFFD) count++;
+    }
+    return count;
   }
 
   static bool _looksLikeUtf16(Uint8List bytes) {

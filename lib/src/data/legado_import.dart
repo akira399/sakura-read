@@ -9,6 +9,7 @@ import 'legacy_shelf.dart' show parseLegacyShelf;
 //
 // 这个文件刻意不依赖 BuildContext：解析、匹配、导入都是可单测的纯逻辑，
 // 页面只负责收集路径、展示进度和结果。
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -287,9 +288,15 @@ class LegadoImporter {
                 0,
                 info.chapters.length - 1,
               );
+              final bookId = Book.newId();
+              final coverUrl = _firstNonEmpty(
+                info.coverUrl,
+                candidate.book.coverUrl,
+                target.coverUrl,
+              );
               shelf.addOnline(
                 Book(
-                  id: Book.newId(),
+                  id: bookId,
                   // 用备份里的书名：这是用户在自己书架里认识的名字，
                   // 源站标题常带「最新章节」之类的尾巴。
                   title: target.name,
@@ -312,6 +319,25 @@ class LegadoImporter {
                   generatedCover: true,
                 ),
               );
+              if (coverUrl.isNotEmpty) {
+                unawaited(
+                  () async {
+                    final saved = await shelf.downloadOnlineCover(
+                      coverUrl,
+                      bookId,
+                      refererUrl: candidate.bookUrl,
+                    );
+                    if (saved != null &&
+                        shelf.byId(bookId)?.coverPath == null) {
+                      await shelf.updateCover(
+                        bookId,
+                        coverPath: saved,
+                        generatedCover: false,
+                      );
+                    }
+                  }().catchError((Object _) {}),
+                );
+              }
               knownNames.add(key);
               imported++;
             }

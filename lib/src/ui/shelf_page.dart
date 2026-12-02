@@ -1205,104 +1205,116 @@ class _ShelfPageState extends State<ShelfPage> {
   void _showAddSheet(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      ),
       builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 6),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '导入书籍',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '导入书籍',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                  ),
                 ),
               ),
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.public_rounded),
-              title: const Text('在线搜书'),
-              subtitle: const Text('通过书源搜索网络上的小说'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => SourceSearchPage(
-                      store: widget.sourceStore,
-                      bookStore: widget.store,
-                      prefs: widget.prefs,
+              ListTile(
+                leading: const _SheetIcon(Icons.public_rounded),
+                title: const Text('在线搜书'),
+                subtitle: const Text('通过书源搜索网络上的小说'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => SourceSearchPage(
+                        store: widget.sourceStore,
+                        bookStore: widget.store,
+                        prefs: widget.prefs,
+                      ),
                     ),
-                  ),
-                );
-              },
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.find_in_page_outlined),
-              title: const Text('搜索书籍正文'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => LibrarySearchPage(
-                      store: widget.store,
-                      prefs: widget.prefs,
+                  );
+                },
+              ),
+              ListTile(
+                leading: const _SheetIcon(Icons.find_in_page_outlined),
+                title: const Text('搜索书籍正文'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => LibrarySearchPage(
+                        store: widget.store,
+                        prefs: widget.prefs,
+                      ),
                     ),
-                  ),
-                );
-              },
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.shuffle),
-              title: const Text('随便读一本'),
-              subtitle: const Text('从现有书架随机选择，不生成虚构推荐'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                final books = widget.store.books
-                    .where((b) => !b.finished)
-                    .toList();
-                if (books.isNotEmpty) {
-                  _openDetail(books[Random().nextInt(books.length)]);
-                }
-              },
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.upload_file_rounded),
-              title: const Text('选择文件'),
-              subtitle: const Text('支持 .txt / .epub，可多选'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _pickFiles();
-              },
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.move_to_inbox_outlined),
-              title: const Text('导入阅读书架备份'),
-              subtitle: const Text('bookshelf.json / 备份 ZIP；先导入对应书源'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _importLegacy();
-              },
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.folder_open_rounded),
-              title: const Text('扫描文件夹'),
-              subtitle: const Text('导入文件夹里的所有小说（含子文件夹）'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _scanFolder();
-              },
-            ),
-            ListTile(
-              leading: const _SheetIcon(Icons.travel_explore_rounded),
-              title: const Text('扫描常见目录'),
-              subtitle: const Text('自动查找 Download / Documents / Books 等'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _scanCommonDirs();
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
+                  );
+                },
+              ),
+              ListTile(
+                leading: const _SheetIcon(Icons.shuffle),
+                title: const Text('随便读一本'),
+                subtitle: const Text('从现有书架随机选择，不生成虚构推荐'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  final books = widget.store.books
+                      .where((b) => !b.finished)
+                      .toList();
+                  if (books.isNotEmpty) {
+                    _openDetail(books[Random().nextInt(books.length)]);
+                  }
+                },
+              ),
+              ListTile(
+                leading: const _SheetIcon(Icons.upload_file_rounded),
+                title: const Text('选择文件'),
+                subtitle: const Text(
+                  '支持 TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML，可多选',
+                ),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _pickFiles();
+                },
+              ),
+              ListTile(
+                leading: const _SheetIcon(Icons.move_to_inbox_outlined),
+                title: const Text('导入阅读书架备份'),
+                subtitle: const Text('bookshelf.json / 备份 ZIP；先导入对应书源'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _importLegacy();
+                },
+              ),
+              ListTile(
+                leading: const _SheetIcon(Icons.folder_open_rounded),
+                title: const Text('扫描文件夹'),
+                subtitle: const Text('导入文件夹里的所有小说（含子文件夹）'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _scanFolder();
+                },
+              ),
+              ListTile(
+                leading: const _SheetIcon(Icons.travel_explore_rounded),
+                title: const Text('扫描常见目录'),
+                subtitle: const Text('自动查找 Download / Documents / Books 等'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _scanCommonDirs();
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -1344,9 +1356,20 @@ class _ShelfPageState extends State<ShelfPage> {
     final root = await NativeBridge.storageRoot();
     final candidates = [
       'Download',
+      'Download/WeiXin',
+      'Download/QQBrowser',
+      'Download/Quark',
       'Downloads',
       'Documents',
+      'Documents/WeChat',
       'Books',
+      'QQBrowser',
+      'Quark/Download',
+      'UCdownloads',
+      'BaiduNetdisk',
+      'Legado',
+      'Yuedu',
+      'Tencent/QQfile_recv',
       '小说',
       'novels',
       'Novels',
@@ -1371,8 +1394,8 @@ class _ShelfPageState extends State<ShelfPage> {
           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
         ),
         content: Text(
-          '将扫描以下目录里的所有 TXT / EPUB：\n\n'
-          '${existing.map((e) => '· ${pathFileName(e)}').join('\n')}',
+          '将扫描以下目录里的本地电子书（TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML）：\n\n'
+          '${existing.map((e) => '· ${e.replaceFirst('$root/', '')}').join('\n')}',
           style: const TextStyle(height: 1.6, fontSize: 13),
         ),
         actions: [
@@ -1424,7 +1447,9 @@ class _ShelfPageState extends State<ShelfPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            files.isEmpty ? '没有找到 TXT / EPUB 小说文件' : '这 $skippedDup 本书都已经在书架里啦',
+            files.isEmpty
+                ? '没有找到支持的电子书文件（TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML）'
+                : '这 $skippedDup 本书都已经在书架里啦',
           ),
         ),
       );

@@ -542,58 +542,67 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   void _showImportSheet(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      ),
       builder: (sheetCtx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.only(bottom: 6),
-              child: Text(
-                '导入书源',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 6),
+                child: Text(
+                  '导入书源',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
               ),
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.auto_awesome_rounded,
-                color: Theme.of(context).colorScheme.primary,
+              ListTile(
+                leading: Icon(
+                  Icons.auto_awesome_rounded,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                title: const Text('AI 从网址一键写源'),
+                subtitle: const Text('贴入小说网站链接，AI 自动解析验证并导入'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _openAiStudio(context);
+                },
               ),
-              title: const Text('AI 从网址一键写源'),
-              subtitle: const Text('贴入小说网站链接，AI 自动解析验证并导入'),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                _openAiStudio(context);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.content_paste_rounded),
-              title: const Text('粘贴导入'),
-              subtitle: const Text('支持阅读 3.0 格式的书源 JSON（数组或单个对象）'),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                _importFromPaste(context);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.upload_file_rounded),
-              title: const Text('从文件导入'),
-              subtitle: const Text('选择 .json / .txt 文件'),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                _importFromFile(context);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.link_rounded),
-              title: const Text('从订阅链接导入'),
-              subtitle: const Text('从网络地址获取书源 JSON'),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                _importFromUrl(context);
-              },
-            ),
-          ],
+              ListTile(
+                leading: const Icon(Icons.content_paste_rounded),
+                title: const Text('粘贴导入'),
+                subtitle: const Text('支持阅读 3.0 格式的书源 JSON（数组或单个对象）'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _importFromPaste(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.upload_file_rounded),
+                title: const Text('从文件导入'),
+                subtitle: const Text('选择 .json / .txt 文件'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _importFromFile(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.link_rounded),
+                title: const Text('从订阅链接导入'),
+                subtitle: const Text('从网络地址获取书源 JSON'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _importFromUrl(context);
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );

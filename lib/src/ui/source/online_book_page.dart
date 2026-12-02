@@ -1,12 +1,10 @@
 import 'dart:async';
+
 // 在线书籍详情页：详情信息 + 多源切换 + 目录 + 加入书架 / 换源 / 开始阅读。
 //
 // 同一本书可能来自多个书源（搜索页已按书合并）；页内提供来源切换，
 // 已在书架的书可直接「换源」（更新书页地址 / 目录并清空旧章节缓存）。
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 import '../../data/book_store.dart';
 import '../../data/models.dart';
@@ -43,10 +41,6 @@ class OnlineBookPage extends StatefulWidget {
 }
 
 class _OnlineBookPageState extends State<OnlineBookPage> {
-  static const String _coverUa =
-      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/122.0 '
-      'Mobile Safari/537.36';
-
   final OnlineBookService _service = OnlineBookService();
 
   int _loadSeq = 0;
@@ -198,16 +192,22 @@ class _OnlineBookPageState extends State<OnlineBookPage> {
       widget.bookStore.addOnline(book);
       await widget.bookStore.flush();
       if (coverUrl != null && coverUrl.isNotEmpty) {
+        final referer = _bookUrl;
         unawaited(
           () async {
-            final path = await _downloadCover(coverUrl, id);
+            final path = await widget.bookStore.downloadOnlineCover(
+              coverUrl,
+              id,
+              refererUrl: referer,
+            );
             if (path == null || widget.bookStore.byId(id)?.coverPath != null) {
               return;
             }
-            book
-              ..coverPath = path
-              ..generatedCover = false;
-            await widget.bookStore.flush();
+            await widget.bookStore.updateCover(
+              id,
+              coverPath: path,
+              generatedCover: false,
+            );
             if (mounted) setState(() {});
           }().catchError((Object _) {}),
         );
@@ -292,23 +292,6 @@ class _OnlineBookPageState extends State<OnlineBookPage> {
       ),
     );
     if (mounted) setState(() {});
-  }
-
-  Future<String?> _downloadCover(String url, String bookId) async {
-    try {
-      final resp = await http
-          .get(Uri.parse(url), headers: {'User-Agent': _coverUa})
-          .timeout(const Duration(seconds: 15));
-      if (resp.statusCode != 200 || resp.bodyBytes.length < 300) return null;
-      final dir = widget.bookStore.coverDir;
-      await dir.create(recursive: true);
-      final ext = url.toLowerCase().contains('.png') ? 'png' : 'jpg';
-      final file = File('${dir.path}/$bookId.$ext');
-      await file.writeAsBytes(resp.bodyBytes, flush: false);
-      return file.path;
-    } catch (_) {
-      return null;
-    }
   }
 
   // ---------- 界面 ----------

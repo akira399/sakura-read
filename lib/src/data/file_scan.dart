@@ -3,7 +3,18 @@ import 'dart:io';
 import 'natural_sort.dart';
 
 /// 支持的小说扩展名。
-const Set<String> kNovelExtensions = {'txt', 'epub'};
+const Set<String> kNovelExtensions = {
+  'txt',
+  'epub',
+  'mobi',
+  'azw',
+  'azw3',
+  'fb2',
+  'md',
+  'markdown',
+  'html',
+  'htm',
+};
 
 /// 书源文件的扩展名（阅读 3.0 书源为 JSON；也允许用户存成 .txt）。
 const Set<String> kSourceFileExtensions = {'json', 'txt'};
@@ -81,14 +92,18 @@ Future<void> _collect(
   int maxDepth,
 ) async {
   if (depth > maxDepth) return;
-  await for (final e in dir.list(followLinks: false)) {
-    if (e is File) {
-      if (!pathFileName(e.path).startsWith('.') && isNovelFile(e.path)) {
-        out.add(e);
+  try {
+    await for (final e in dir.list(followLinks: false)) {
+      if (e is File) {
+        if (!pathFileName(e.path).startsWith('.') && isNovelFile(e.path)) {
+          out.add(e);
+        }
+      } else if (e is Directory) {
+        if (isSkippedDirName(pathFileName(e.path))) continue;
+        await _collect(e, out, depth + 1, maxDepth);
       }
-    } else if (e is Directory) {
-      if (isSkippedDirName(pathFileName(e.path))) continue;
-      await _collect(e, out, depth + 1, maxDepth);
     }
+  } catch (_) {
+    // 个别系统/受限子目录无权访问时跳过，避免打断整棵目录扫描
   }
 }

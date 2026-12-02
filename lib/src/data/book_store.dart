@@ -5,10 +5,12 @@ import 'dart:io';
 import 'persistence.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 
 import '../core/database/legacy_migrator.dart';
 import '../core/database/sakura_database.dart';
 import '../platform/native_bridge.dart';
+import 'ebook_parser.dart';
 import 'epub_parser.dart';
 import 'file_scan.dart';
 import 'models.dart';
@@ -309,6 +311,110 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     notifyListeners();
   }
 
+  /// 更新书籍封面并立即持久化到 SQLite / JSON，避免退出进程后还原。
+  Future<void> updateCover(
+    String id, {
+    required String? coverPath,
+    required bool generatedCover,
+  }) {
+    final b = byId(id);
+    if (b == null) return Future.value();
+    b
+      ..coverPath = coverPath
+      ..generatedCover = generatedCover;
+    if (database != null) {
+      _enqueueDbOp(
+        (db) => db.updateBookCover(
+          id: id,
+          coverPath: coverPath,
+          generatedCover: generatedCover,
+        ),
+      );
+    } else {
+      _saveSoon();
+    }
+    notifyListeners();
+    return flush();
+  }
+
+  /// 下载在线封面并校验证书魔数，返回本地保存路径（非有效图片返回 null）。
+  Future<String?> downloadOnlineCover(
+    String url,
+    String bookId, {
+    String? refererUrl,
+  }) async {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme) return null;
+    try {
+      final headers = <String, String>{
+        'User-Agent':
+            'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+            'Chrome/122.0 Mobile Safari/537.36',
+      };
+      final refOrigin = _originOf(refererUrl) ?? _originOf(trimmed);
+      if (refOrigin != null) {
+        headers['Referer'] = '$refOrigin/';
+      }
+      final resp = await http
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200 || resp.bodyBytes.length < 300) return null;
+      final ext = _detectImageExt(resp.bodyBytes);
+      if (ext == null) return null;
+      await coverDir.create(recursive: true);
+      final file = File('${coverDir.path}/$bookId.$ext');
+      await file.writeAsBytes(resp.bodyBytes, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _originOf(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    return uri.hasPort
+        ? '${uri.scheme}://${uri.host}:${uri.port}'
+        : '${uri.scheme}://${uri.host}';
+  }
+
+  static String? _detectImageExt(Uint8List bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'png';
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38) {
+      return 'gif';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'webp';
+    }
+    return null;
+  }
+
   void touch(String id) {
     final b = byId(id);
     if (b == null) return;
@@ -372,8 +478,15 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       if (ext == 'epub') {
         return ImportResult.ok(await _importEpub(path, onProgress));
       }
-      return ImportResult.fail('不支持的格式 .$ext（仅支持 txt / epub）');
+      if (kNovelExtensions.contains(ext)) {
+        return ImportResult.ok(await _importOtherEbook(path, ext, onProgress));
+      }
+      return ImportResult.fail(
+        '不支持的格式 .$ext（支持 txt / epub / mobi / azw3 / fb2 / md / html）',
+      );
     } on EpubException catch (e) {
+      return ImportResult.fail(e.message);
+    } on EbookException catch (e) {
       return ImportResult.fail(e.message);
     } on FileSystemException catch (e) {
       return ImportResult.fail('读取失败（请检查存储权限或磁盘空间）：${e.message}');
@@ -487,7 +600,66 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     return book;
   }
 
-  // ---------- 缓存管理 ----------
+  Future<Book> _importOtherEbook(
+    String path,
+    String ext,
+    void Function(String)? onProgress,
+  ) async {
+    onProgress?.call('读取 ${ext.toUpperCase()}…');
+    final bytes = await File(path).readAsBytes();
+    final id = Book.newId();
+    final cacheDir = chapterCacheDir(id);
+    onProgress?.call('解析 ${ext.toUpperCase()} 结构…');
+    final map = await compute(_parseEbookIsolate, {
+      'bytes': bytes,
+      'ext': ext,
+      'cacheDir': cacheDir.path,
+    });
+    final meta = (map['meta'] as Map?) ?? const {};
+    final rawChapters = map['chapters'] as List;
+    final chapters = <ChapterRef>[];
+    var total = 0;
+    for (final item in rawChapters) {
+      final m = item as Map;
+      final count = (m['charCount'] as num).toInt();
+      total += count;
+      chapters.add(
+        ChapterRef(
+          title: m['title'] as String,
+          href: m['href'] as String,
+          charCount: count,
+        ),
+      );
+    }
+
+    String? coverPath;
+    var generatedCover = true;
+    final coverBytes = map['cover'] as Uint8List?;
+    if (coverBytes != null && coverBytes.length > 100) {
+      final cExt = (map['coverExt'] as String?) ?? 'jpg';
+      await coverDir.create(recursive: true);
+      final f = File('${coverDir.path}/$id.$cExt');
+      await f.writeAsBytes(coverBytes, flush: false);
+      coverPath = f.path;
+      generatedCover = false;
+    }
+
+    final title = ((meta['title'] as String?) ?? '').trim();
+    final book = Book(
+      id: id,
+      title: title.isNotEmpty ? title : pathBaseName(path),
+      author: ((meta['author'] as String?) ?? '').trim(),
+      format: BookFormat.ebook,
+      path: path,
+      coverPath: coverPath,
+      generatedCover: generatedCover,
+      intro: ((meta['intro'] as String?) ?? '').trim(),
+      chapters: chapters,
+      totalChars: total,
+    );
+    _add(book);
+    return book;
+  }
 
   Future<int> cacheSizeBytes() async {
     var total = 0;
@@ -711,6 +883,27 @@ Map<String, dynamic> _parseEpubIsolate(Map<String, dynamic> args) {
     'cover': r.coverBytes,
     'coverExt': r.coverExtension,
     'imageCount': imgTotal,
+  };
+}
+
+Map<String, dynamic> _parseEbookIsolate(Map<String, dynamic> args) {
+  final bytes = args['bytes'] as Uint8List;
+  final ext = args['ext'] as String;
+  final cacheDirPath = args['cacheDir'] as String;
+  final r = EbookParser.parseBytes(bytes, extension: ext);
+  Directory(cacheDirPath).createSync(recursive: true);
+  final chapters = <Map<String, dynamic>>[];
+  for (var i = 0; i < r.chapters.length; i++) {
+    final c = r.chapters[i];
+    final name = 'ch_${i.toString().padLeft(4, '0')}.txt';
+    File('$cacheDirPath/$name').writeAsStringSync(c.text);
+    chapters.add({'href': name, 'title': c.title, 'charCount': c.text.length});
+  }
+  return {
+    'meta': {'title': r.title, 'author': r.author, 'intro': r.intro},
+    'chapters': chapters,
+    'cover': r.coverBytes,
+    'coverExt': r.coverExtension,
   };
 }
 
