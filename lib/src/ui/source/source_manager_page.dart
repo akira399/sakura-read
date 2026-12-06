@@ -1,4 +1,6 @@
 // 书源管理：列表 / 启用开关 / 批量管理 / 详情（访问・复制・删除）/ 导入导出。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -33,6 +35,38 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
   final Set<String> _selected = {};
   bool _bulkMode = false;
 
+  /// 书源搜索框。
+  final TextEditingController _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  /// 按关键词过滤书源，书名和站点域名都算命中。
+  List<BookSource> _visibleSources() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    if (q.isEmpty) return store.sources;
+    return store.sources
+        .where(
+          (s) =>
+              s.bookSourceName.toLowerCase().contains(q) ||
+              _hostOf(s.bookSourceUrl).toLowerCase().contains(q),
+        )
+        .toList();
+  }
+
+  /// 输入停顿后才过滤，免得每敲一个字重建整页。
+  void _onQueryChanged(String _) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 150), () {
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -40,24 +74,38 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
       body: AnimatedBuilder(
         animation: store,
         builder: (context, _) {
-          final sources = store.sources;
-          if (sources.isEmpty) {
+          if (store.sources.isEmpty) {
             return _EmptyView(
               onImport: () => _showImportSheet(context),
               onAiStudio: () => _openAiStudio(context),
             );
           }
-          return ListView.separated(
-            padding: EdgeInsets.fromLTRB(12, 8, 12, _bulkMode ? 100 : 40),
-            itemCount: sources.length + (_bulkMode ? 0 : 1),
-            separatorBuilder: (_, _) => const SizedBox(height: 2),
-            itemBuilder: (context, i) {
-              if (!_bulkMode && i == 0) {
-                return _buildAiHeroBanner(context);
-              }
-              final idx = _bulkMode ? i : i - 1;
-              return _buildTile(context, sources[idx]);
-            },
+          final sources = _visibleSources();
+          return Column(
+            children: [
+              _buildSearchBar(context),
+              Expanded(
+                child: sources.isEmpty
+                    ? _buildNoMatch(context)
+                    : ListView.separated(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          8,
+                          12,
+                          _bulkMode ? 100 : 40,
+                        ),
+                        itemCount: sources.length + (_bulkMode ? 0 : 1),
+                        separatorBuilder: (_, _) => const SizedBox(height: 2),
+                        itemBuilder: (context, i) {
+                          if (!_bulkMode && i == 0) {
+                            return _buildAiHeroBanner(context);
+                          }
+                          final idx = _bulkMode ? i : i - 1;
+                          return _buildTile(context, sources[idx]);
+                        },
+                      ),
+              ),
+            ],
           );
         },
       ),
@@ -65,9 +113,74 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
     );
   }
 
+  Widget _buildSearchBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: TextField(
+        controller: _searchCtrl,
+        onChanged: _onQueryChanged,
+        onSubmitted: (_) => FocusScope.of(context).unfocus(),
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: '搜索书名 / 域名',
+          isDense: true,
+          prefixIcon: const Icon(Icons.search_rounded, size: 20),
+          suffixIcon: _searchCtrl.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: '清除搜索',
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () {
+                    _searchDebounce?.cancel();
+                    _searchCtrl.clear();
+                    setState(() {});
+                  },
+                ),
+          filled: true,
+          fillColor: scheme.surfaceContainerHighest.withValues(alpha: .45),
+          contentPadding: const EdgeInsets.symmetric(vertical: 10),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoMatch(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.search_off_rounded,
+              size: 40,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '没有匹配「${_searchCtrl.text.trim()}」的书源',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   PreferredSizeWidget _appBar(BuildContext context) {
     if (_bulkMode) {
-      final allSelected = _selected.length == store.sources.length;
+      // 全选只管当前可见的书源；换成别的关键词后，之前的选中项保留。
+      final visible = _visibleSources();
+      final allSelected =
+          visible.isNotEmpty &&
+          visible.every((s) => _selected.contains(s.bookSourceUrl));
       return AppBar(
         leading: IconButton(
           icon: const Icon(Icons.close_rounded),
@@ -77,7 +190,12 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
             _selected.clear();
           }),
         ),
-        title: Text('已选 ${_selected.length} / ${store.sources.length}'),
+        title: Text(
+          visible.length == store.sources.length
+              ? '已选 ${_selected.length} / ${store.sources.length}'
+              : '已选 ${_selected.length} · 可见 ${visible.length} / '
+                    '${store.sources.length}',
+        ),
         actions: [
           TextButton(
             onPressed: () => setState(() {
@@ -86,7 +204,7 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               } else {
                 _selected
                   ..clear()
-                  ..addAll(store.sources.map((s) => s.bookSourceUrl));
+                  ..addAll(visible.map((s) => s.bookSourceUrl));
               }
             }),
             child: Text(allSelected ? '取消全选' : '全选'),
@@ -310,11 +428,18 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
 
   Future<void> _bulkDelete() async {
     final count = _selected.length;
+    final visibleUrls = {for (final s in _visibleSources()) s.bookSourceUrl};
+    final hidden = _selected.where((u) => !visibleUrls.contains(u)).length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('批量删除'),
-        content: Text('确定删除已选的 $count 个书源吗？此操作不可撤销。'),
+        content: Text(
+          hidden == 0
+              ? '确定删除已选的 $count 个书源吗？此操作不可撤销。'
+              : '确定删除已选的 $count 个书源吗？其中 $hidden 个不在当前搜索结果里，'
+                    '删除后同样不可恢复。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
