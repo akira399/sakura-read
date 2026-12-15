@@ -18,6 +18,7 @@ class ReadingExcerpt {
     int limit = 6000,
   }) async {
     if (book.chapterCount == 0) throw StateError('这本书还没有目录');
+    await store.ensureChaptersLoaded(book.id);
     final index = book.safeChapterIndex;
     String text;
     if (book.format == BookFormat.online) {

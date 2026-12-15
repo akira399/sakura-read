@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:xml/xml.dart';
 
 /// WebDAV 操作失败时抛这个：message 已经翻成中文人话，页面直接显示。
@@ -42,13 +43,21 @@ class WebdavClient {
     required this.user,
     required this.pass,
     http.Client? client,
+    this.allowInsecureCert = false,
   }) : _baseUrl = _normalizeBase(baseUrl),
-       _client = client ?? http.Client(),
+       _client = client ?? _createClient(allowInsecureCert: allowInsecureCert),
        _ownsClient = client == null;
+
+  static http.Client _createClient({required bool allowInsecureCert}) {
+    if (!allowInsecureCert) return http.Client();
+    final io = HttpClient()..badCertificateCallback = (_, _, _) => true;
+    return IOClient(io);
+  }
 
   final String _baseUrl;
   final String user;
   final String pass;
+  final bool allowInsecureCert;
   final http.Client _client;
 
   /// 外部传进来的 client 由外部关，自己 new 的才自己关。
@@ -172,7 +181,11 @@ class WebdavClient {
     } on SocketException {
       throw const WebdavException('连不上服务器，检查一下地址和网络');
     } on HandshakeException {
-      throw const WebdavException('HTTPS 证书没通过，检查服务器证书是否有效');
+      throw WebdavException(
+        allowInsecureCert
+            ? 'HTTPS 握手失败，请检查服务器 TLS 配置或地址端口'
+            : 'HTTPS 证书未通过验证（若使用自签名/NAS证书，请在下方开启「允许自签名 HTTPS 证书」）',
+      );
     } on http.ClientException catch (e) {
       throw WebdavException('网络出问题了：${e.message}');
     }

@@ -183,10 +183,13 @@ class OnlineRepo {
         if (_cancelled) return;
         results.add(r);
         onSourceDone?.call(r);
+        // 让出 4ms 给 UI 帧调度，避免 200+ 书源并发回传时微任务饿死渲染线程
+        await Future<void>.delayed(const Duration(milliseconds: 4));
       }
     }
 
-    final n = concurrency.clamp(1, total);
+    final maxConc = total > 80 ? 10 : total;
+    final n = concurrency.clamp(1, maxConc);
     await Future.wait(List.generate(n, (_) => worker()));
 
     final order = <String, int>{

@@ -53,6 +53,9 @@ class _BookDetailPageState extends State<BookDetailPage> {
   void initState() {
     super.initState();
     _refreshCachedCount();
+    store.ensureChaptersLoaded(widget.bookId).then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   Future<void> _refreshCachedCount() async {
@@ -65,6 +68,8 @@ class _BookDetailPageState extends State<BookDetailPage> {
     final book = _book;
     if (book == null) return;
     if (_downloader.running) return;
+    await store.ensureChaptersLoaded(book.id);
+    if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
 
     // 从「已缓存的下一章」开始，避免重复抓（重跑只补缺的）
@@ -442,15 +447,30 @@ class _BookDetailPageState extends State<BookDetailPage> {
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 30),
-                sliver: SliverList.separated(
-                  itemCount: book.chapterCount,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
-                  itemBuilder: (context, index) => _ChapterTile(
-                    book: book,
-                    index: index,
-                    onTap: () => _openChapter(context, book, index),
-                  ),
-                ),
+                sliver: book.chapters.isEmpty && book.storedChapterCount > 0
+                    ? const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 28),
+                          child: Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : SliverList.separated(
+                        itemCount: book.chapters.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (context, index) => _ChapterTile(
+                          book: book,
+                          index: index,
+                          onTap: () => _openChapter(context, book, index),
+                        ),
+                      ),
               ),
             ],
           ),

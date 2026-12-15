@@ -80,6 +80,83 @@ class TtsService extends ChangeNotifier {
   /// 定时结束触发自动停播时的通知回调。
   VoidCallback? onSleepStopped;
 
+  String _mediaTitle = '樱读听书';
+  String _mediaSubtitle = '';
+
+  String? _activeBookId;
+  int _activeChapterIndex = 0;
+  List<SpeechParagraph> _activeSpeechParagraphs = const [];
+  bool _floatingOverlayEnabled = false;
+  bool _advancingChapter = false;
+
+  String? get activeBookId => _activeBookId;
+  int get activeChapterIndex => _activeChapterIndex;
+  List<SpeechParagraph> get activeSpeechParagraphs => _activeSpeechParagraphs;
+  bool get floatingOverlayEnabled => _floatingOverlayEnabled;
+  String get mediaTitle => _mediaTitle;
+  String get mediaSubtitle => _mediaSubtitle;
+
+  /// 更新当前正在朗读的书籍与章节会话（供全局迷你条、系统悬浮窗及退出阅读页后续播使用）。
+  void setActiveSession({
+    required String bookId,
+    required int chapterIndex,
+    required String bookTitle,
+    required String chapterTitle,
+    required List<SpeechParagraph> paragraphs,
+  }) {
+    _activeBookId = bookId;
+    _activeChapterIndex = chapterIndex;
+    _activeSpeechParagraphs = paragraphs;
+    setNowPlayingMeta(title: bookTitle, subtitle: chapterTitle);
+  }
+
+  /// 清理当前朗读会话归属。
+  void clearActiveSession() {
+    _activeBookId = null;
+    _activeChapterIndex = 0;
+    _activeSpeechParagraphs = const [];
+  }
+
+  /// 即时同步系统悬浮窗开关到原生前台服务。
+  Future<void> setFloatingOverlayEnabled(bool value) async {
+    if (_floatingOverlayEnabled == value) return;
+    _floatingOverlayEnabled = value;
+    await NativeBridge.setTtsFloatingOverlay(value);
+    if (_speaking || _paused) {
+      unawaited(_syncMediaNotification());
+    }
+    notifyListeners();
+  }
+
+  /// 更新媒体通知栏展示的书名与章节名（供蓝牙 / 锁屏 / 通知栏展示）。
+  void setNowPlayingMeta({required String title, String subtitle = ''}) {
+    _mediaTitle = title.trim().isEmpty ? '樱读听书' : title.trim();
+    _mediaSubtitle = subtitle.trim();
+    if (_speaking || _paused) {
+      unawaited(_syncMediaNotification());
+    }
+  }
+
+  Future<void> _syncMediaNotification() async {
+    final state = _speaking
+        ? 'playing'
+        : _paused
+        ? 'paused'
+        : 'stopped';
+    final progress = (_index >= 0 && _paragraphs.isNotEmpty)
+        ? '第 ${_index + 1} / ${_paragraphs.length} 段'
+        : '';
+    try {
+      await _channel.invokeMethod('ttsUpdateMediaNotification', {
+        'state': state,
+        'title': _mediaTitle,
+        'subtitle': _mediaSubtitle,
+        'progress': progress,
+        'overlayEnabled': _floatingOverlayEnabled,
+      });
+    } catch (_) {}
+  }
+
   Duration? get sleepRemaining {
     final until = _sleepUntil;
     if (until == null) return null;
@@ -161,6 +238,17 @@ class TtsService extends ChangeNotifier {
 
   /// 全部播完的回调。
   VoidCallback? onFinished;
+
+  /// 阅读页不在前台/已退出时，本章播完后由全局协调器接管续播下一章。
+  Future<bool> Function(String bookId, int nextChapterIndex)?
+  onBackgroundNextChapter;
+
+  /// 后台续播进度回调（即使阅读页已退出，也能把最新章节与偏移持久化到书架）。
+  void Function(String bookId, int chapterIndex, int offset)?
+  onBackgroundProgress;
+
+  /// 点击媒体通知或系统悬浮窗返回阅读页时的回调。
+  VoidCallback? onOpenReaderRequested;
 
   bool get supported => _supported;
   bool get ready => _ready;
@@ -354,12 +442,14 @@ class TtsService extends ChangeNotifier {
     _paragraphs = paragraphs.where((p) => p.trim().isNotEmpty).toList();
     if (_paragraphs.isEmpty) return;
     _index = from.clamp(0, _paragraphs.length - 1);
+    _lastError = null;
     _paused = false;
     _speaking = true;
     await _setRate(rate);
     await _setPitch(pitch);
     _listenNative();
     await _speakCurrent(flush: true);
+    unawaited(_syncMediaNotification());
     notifyListeners();
   }
 
@@ -373,11 +463,13 @@ class TtsService extends ChangeNotifier {
     if (!await ensureReady()) return;
     if (pitches != null) _pitchMap = pitches;
     await _applyVoice();
+    _lastError = null;
     _paused = false;
     _speaking = true;
     await _setRate(rate);
     await _setPitch(pitch);
     await _speakCurrent(flush: true);
+    unawaited(_syncMediaNotification());
     notifyListeners();
   }
 
@@ -389,6 +481,7 @@ class TtsService extends ChangeNotifier {
     try {
       await _channel.invokeMethod('ttsStop');
     } catch (_) {}
+    unawaited(_syncMediaNotification());
     notifyListeners();
   }
 
@@ -398,12 +491,15 @@ class TtsService extends ChangeNotifier {
     _speaking = false;
     _index = -1;
     _paragraphs = const [];
+    _lastError = null;
     _speakSeq++;
     _clearPrefetch();
     cancelSleepTimer();
+    clearActiveSession();
     try {
       await _channel.invokeMethod('ttsStop');
     } catch (_) {}
+    unawaited(_syncMediaNotification());
     notifyListeners();
   }
 
@@ -417,17 +513,36 @@ class TtsService extends ChangeNotifier {
   Future<void> seek(int index, {double rate = 1.0}) async {
     if (_paragraphs.isEmpty) return;
     _index = index.clamp(0, _paragraphs.length - 1);
+    if (_activeBookId != null && _index < _activeSpeechParagraphs.length) {
+      onBackgroundProgress?.call(
+        _activeBookId!,
+        _activeChapterIndex,
+        _activeSpeechParagraphs[_index].offset,
+      );
+    }
     if (!_speaking) {
+      unawaited(_syncMediaNotification());
       notifyListeners();
       return;
     }
     await _setRate(rate);
     await _speakCurrent(flush: true);
+    unawaited(_syncMediaNotification());
     notifyListeners();
   }
 
   /// 下一段 / 上一段。
   Future<void> next({double rate = 1.0}) => seek(_index + 1, rate: rate);
+
+  /// 后台播控用：若已到章尾则自动切下一章，否则播下一段。
+  Future<void> nextOrAdvanceChapter({double rate = 1.0}) async {
+    if (_paragraphs.isEmpty) return;
+    if (_index >= _paragraphs.length - 1) {
+      await _handleChapterComplete();
+      return;
+    }
+    await next(rate: rate);
+  }
 
   Future<void> previous({double rate = 1.0}) => seek(_index - 1, rate: rate);
 
@@ -611,37 +726,126 @@ class TtsService extends ChangeNotifier {
 
   bool _listening = false;
 
+  Future<void> _handleChapterComplete() async {
+    final finishedCb = onFinished;
+    if (finishedCb != null) {
+      _speaking = false;
+      _index = -1;
+      _clearPrefetch();
+      unawaited(_syncMediaNotification());
+      finishedCb();
+      notifyListeners();
+      return;
+    }
+    final bookId = _activeBookId;
+    final bgNext = onBackgroundNextChapter;
+    if (!_stopAfterChapter &&
+        bgNext != null &&
+        bookId != null &&
+        !_advancingChapter) {
+      _advancingChapter = true;
+      try {
+        final started = await bgNext(bookId, _activeChapterIndex + 1);
+        if (started) return;
+      } catch (_) {
+      } finally {
+        _advancingChapter = false;
+      }
+    }
+    _speaking = false;
+    _paused = false;
+    _index = -1;
+    _paragraphs = const [];
+    _clearPrefetch();
+    clearActiveSession();
+    unawaited(_syncMediaNotification());
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  Future<void> handleChapterCompleteForTest() => _handleChapterComplete();
+
   /// 监听原生侧的播报进度事件（start / done / error）。
   void _listenNative() {
     if (_listening) return;
     _listening = true;
     _channel.setMethodCallHandler((call) async {
+      if (call.method == 'ttsOpenReader') {
+        onOpenReaderRequested?.call();
+        return;
+      }
+      if (call.method == 'ttsMediaCommand') {
+        final cmd = call.arguments as String?;
+        switch (cmd) {
+          case 'toggle':
+            if (_speaking) {
+              await pause();
+            } else if (_paused && _paragraphs.isNotEmpty) {
+              await resume(rate: _rate, pitch: _pitch, pitches: _pitchMap);
+            }
+          case 'play':
+            if (_paused && _paragraphs.isNotEmpty) {
+              await resume(rate: _rate, pitch: _pitch, pitches: _pitchMap);
+            }
+          case 'pause':
+            if (_speaking) await pause();
+          case 'next':
+            if (_paragraphs.isNotEmpty) {
+              if (_index >= _paragraphs.length - 1) {
+                await _handleChapterComplete();
+              } else {
+                await next(rate: _rate);
+              }
+            }
+          case 'prev':
+            if (_paragraphs.isNotEmpty) await previous(rate: _rate);
+          case 'stop':
+            await stop();
+        }
+        return;
+      }
       if (call.method != 'ttsState') return;
       final args = (call.arguments as Map?) ?? {};
       final state = args['state'] as String?;
       switch (state) {
+        case 'start':
+          if (_lastError != null) {
+            _lastError = null;
+            notifyListeners();
+          }
+          break;
         case 'done':
           if (!_speaking || _paused) return;
           final uttId = (args['utteranceId'] as String?) ?? '';
           if (uttId.isNotEmpty && uttId != 'p$_index') return;
+          _lastError = null;
           final next = _index + 1;
           if (next >= _paragraphs.length) {
-            _speaking = false;
-            _index = -1;
-            _clearPrefetch();
-            onFinished?.call();
-            notifyListeners();
+            await _handleChapterComplete();
             return;
           }
           _index = next;
+          if (_activeBookId != null && next < _activeSpeechParagraphs.length) {
+            onBackgroundProgress?.call(
+              _activeBookId!,
+              _activeChapterIndex,
+              _activeSpeechParagraphs[next].offset,
+            );
+          }
           onParagraph?.call(next);
+          unawaited(_syncMediaNotification());
           notifyListeners();
           await _speakCurrent(flush: true);
           break;
         case 'error':
+          final uttId = (args['utteranceId'] as String?) ?? '';
+          if (_usingOffline && uttId.isEmpty) {
+            return;
+          }
           _speaking = false;
           _clearPrefetch();
           _lastError = '朗读出错，请检查语音引擎';
+          unawaited(_syncMediaNotification());
           notifyListeners();
           onError?.call(_lastError!);
           break;

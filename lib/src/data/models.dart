@@ -61,6 +61,7 @@ class Book {
     this.generatedCover = true,
     this.intro = '',
     List<ChapterRef>? chapters,
+    this.storedChapterCount = 0,
     this.totalChars = 0,
     this.chapterIndex = 0,
     this.charOffset = 0,
@@ -69,7 +70,7 @@ class Book {
     this.finished = false,
     this.group = '',
     this.pinned = false,
-  }) : chapters = chapters ?? [],
+  }) : chapters = chapters == null ? [] : List<ChapterRef>.from(chapters),
        addedAt = addedAt ?? DateTime.now().millisecondsSinceEpoch,
        lastReadAt = lastReadAt ?? 0;
 
@@ -93,6 +94,9 @@ class Book {
   String intro;
 
   final List<ChapterRef> chapters;
+
+  /// SQLite 懒加载时记住已存章节数，未水合完整目录前也能正确显示书架进度与章节数。
+  int storedChapterCount;
 
   /// 全书总字数（按章节 charCount 汇总）。
   int totalChars;
@@ -122,11 +126,13 @@ class Book {
       '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}'
       '${_rnd.nextInt(1 << 30).toRadixString(36)}';
 
-  int get chapterCount => chapters.length;
+  int get chapterCount =>
+      chapters.isNotEmpty ? chapters.length : storedChapterCount;
 
   int get safeChapterIndex {
-    if (chapters.isEmpty) return 0;
-    return chapterIndex.clamp(0, chapters.length - 1).toInt();
+    final total = chapterCount;
+    if (total == 0) return 0;
+    return chapterIndex.clamp(0, total - 1).toInt();
   }
 
   ChapterRef? get chapter =>
@@ -134,11 +140,15 @@ class Book {
 
   /// 阅读进度 0~1。
   double get progress {
-    if (chapters.isEmpty) return 0;
     if (finished) return 1;
+    final total = chapterCount;
+    if (total == 0) return 0;
+    if (chapters.isEmpty) {
+      return (safeChapterIndex / total).clamp(0.0, 1.0).toDouble();
+    }
     final ch = chapters[safeChapterIndex];
     final local = ch.charCount > 0 ? charOffset / ch.charCount : 0.0;
-    return ((safeChapterIndex + local.clamp(0.0, 1.0)) / chapters.length)
+    return ((safeChapterIndex + local.clamp(0.0, 1.0)) / total)
         .clamp(0.0, 1.0)
         .toDouble();
   }

@@ -122,6 +122,7 @@ class _SettingsPageState extends State<SettingsPage> {
           VisualStylePreset.animePop => scheme.primary.withAlpha(
             isDark ? 24 : 14,
           ),
+          VisualStylePreset.pureMinimal => Colors.transparent,
         };
 
         final bottomPad = MediaQuery.paddingOf(context).bottom + 104;

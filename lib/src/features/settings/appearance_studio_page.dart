@@ -668,6 +668,10 @@ class _PresetCard extends StatelessWidget {
         isDark
             ? const [Color(0xFF1A3459), Color(0xFF3E1D6E)]
             : const [Color(0xFF38BDF8), Color(0xFFF472B6)],
+      VisualStylePreset.pureMinimal =>
+        isDark
+            ? const [Color(0xFF1C1C1E), Color(0xFF121212)]
+            : const [Color(0xFFFFFFFF), Color(0xFFF3F4F6)],
     };
 
     return SakuraPressable(

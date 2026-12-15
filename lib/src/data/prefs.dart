@@ -122,6 +122,18 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 保持干净纯粹的正文阅读体验。
   bool xrayHighlight = false;
 
+  /// EPUB 是否默认直接进入「原书排版」阅读模式。
+  bool preferEpubOriginal = false;
+
+  /// 左右翻页时，若某段被分页打断，则在下一页顶部显示前一行接续提示。
+  bool pageTurnContinuation = false;
+
+  /// 正文简繁转换模式：`'off'`（关闭）、`'t2s'`（繁转简）、`'s2t'`（简转繁）。
+  String chineseConvert = 'off';
+
+  /// WebDAV 内网自建服务跳过自签名 HTTPS 证书校验（默认关闭）。
+  bool webdavAllowInsecureCert = false;
+
   /// 顶部 / 底部工具条是否用「磨砂玻璃」（实时模糊）观感。
   ///
   /// 用户反馈：「调来调去都没有磨砂」——以前只有半透明蒙层，没有真模糊。
@@ -171,6 +183,12 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
 
   /// 朗读到章节末尾时自动进入下一章。
   bool ttsAutoNextChapter = true;
+
+  /// 退出阅读页后继续在后台听书（关 = 离开阅读页时自动停播）。
+  bool ttsContinueOnExitReader = true;
+
+  /// 切到其他应用时显示后台听书悬浮窗。
+  bool ttsFloatingOverlay = false;
 
   /// 朗读引擎包名（空 = 系统默认）。
   ///
@@ -440,6 +458,14 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           letterSpacing = (data['letterSpacing'] as num?)?.toDouble() ?? 0;
           readerMarginH = (data['readerMarginH'] as num?)?.toDouble() ?? 20;
           xrayHighlight = data['xrayHighlight'] as bool? ?? false;
+          preferEpubOriginal = data['preferEpubOriginal'] as bool? ?? false;
+          pageTurnContinuation = data['pageTurnContinuation'] as bool? ?? false;
+          final rawConvert = data['chineseConvert'] as String? ?? 'off';
+          chineseConvert = (rawConvert == 't2s' || rawConvert == 's2t')
+              ? rawConvert
+              : 'off';
+          webdavAllowInsecureCert =
+              data['webdavAllowInsecureCert'] as bool? ?? false;
           // v10：段间距可调（用户反馈：段与段之间的空隙太大）
           paragraphSpacing =
               ((data['paragraphSpacing'] as num?)?.toDouble() ?? 12).clamp(
@@ -497,6 +523,9 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           );
           ttsAutoFollow = data['ttsAutoFollow'] as bool? ?? true;
           ttsAutoNextChapter = data['ttsAutoNextChapter'] as bool? ?? true;
+          ttsContinueOnExitReader =
+              data['ttsContinueOnExitReader'] as bool? ?? true;
+          ttsFloatingOverlay = data['ttsFloatingOverlay'] as bool? ?? false;
           // v8：朗读引擎（空 = 系统默认）
           ttsEngine = data['ttsEngine'] as String? ?? '';
           // v15：音色 / 分角色 / 磨砂 / 备份
@@ -717,6 +746,20 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     notifyListeners();
   }
 
+  void setTtsContinueOnExitReader(bool v) {
+    if (ttsContinueOnExitReader == v) return;
+    ttsContinueOnExitReader = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setTtsFloatingOverlay(bool v) {
+    if (ttsFloatingOverlay == v) return;
+    ttsFloatingOverlay = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
   void setFrostedGlass(bool v) {
     if (frostedGlass == v) return;
     frostedGlass = v;
@@ -804,6 +847,14 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         floatingGlassDock = true;
         shelfSakuraPetals = false;
         silkBookmarkAndStamp = false;
+      case VisualStylePreset.pureMinimal:
+        accentIndex = SakuraAccents.all.indexOf(SakuraAccents.ink);
+        shelfPlankStyle = ShelfPlankStyle.minimal;
+        ambientCoverAura = false;
+        floatingGlassDock = false;
+        shelfSakuraPetals = false;
+        silkBookmarkAndStamp = false;
+        gyroHaloEnabled = false;
     }
     _saveSoon();
     notifyListeners();
@@ -928,6 +979,35 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   void setXrayHighlight(bool v) {
     if (xrayHighlight == v) return;
     xrayHighlight = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setPreferEpubOriginal(bool v) {
+    if (preferEpubOriginal == v) return;
+    preferEpubOriginal = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setPageTurnContinuation(bool v) {
+    if (pageTurnContinuation == v) return;
+    pageTurnContinuation = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setChineseConvert(String mode) {
+    final normalized = (mode == 't2s' || mode == 's2t') ? mode : 'off';
+    if (chineseConvert == normalized) return;
+    chineseConvert = normalized;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setWebdavAllowInsecureCert(bool v) {
+    if (webdavAllowInsecureCert == v) return;
+    webdavAllowInsecureCert = v;
     _saveSoon();
     notifyListeners();
   }
@@ -1249,10 +1329,16 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'searchConcurrency': searchConcurrency,
         'searchTimeout': searchTimeout,
         'xrayHighlight': xrayHighlight,
+        'preferEpubOriginal': preferEpubOriginal,
+        'pageTurnContinuation': pageTurnContinuation,
+        'chineseConvert': chineseConvert,
+        'webdavAllowInsecureCert': webdavAllowInsecureCert,
         'ttsVoice': ttsVoice,
         'ttsVoicePack': ttsVoicePack,
         'ttsVoiceSid': ttsVoiceSid,
         'ttsRolePlay': ttsRolePlay,
+        'ttsContinueOnExitReader': ttsContinueOnExitReader,
+        'ttsFloatingOverlay': ttsFloatingOverlay,
         'frostedGlass': frostedGlass,
         'webdavUrl': webdavUrl,
         'webdavUser': webdavUser,

@@ -847,15 +847,37 @@ class _OnlineBookStreamSwitchSheetState
       _totalCount = enabled.length;
       _error = null;
     });
-    final repo = _repo = OnlineRepo(store: widget.sourceStore);
+    final repo = _repo = OnlineRepo(
+      store: widget.sourceStore,
+      concurrency: 6,
+      perSourceTimeout: const Duration(seconds: 10),
+    );
+    Timer? uiTimer;
+    var dirty = false;
+    void flushList({bool? searching}) {
+      dirty = false;
+      _raw.sort((a, b) {
+        final c = b.$3.compareTo(a.$3);
+        return c != 0 ? c : a.$4.compareTo(b.$4);
+      });
+      final related = [
+        for (final e in _raw)
+          if (e.$3 >= 480) (e.$1, e.$2),
+      ];
+      setState(() {
+        _items = related.isNotEmpty
+            ? related
+            : [for (final e in _raw) (e.$1, e.$2)];
+        if (searching != null) _searching = searching;
+      });
+    }
+
     await repo.searchAll(
       widget.bookTitle,
       onSourceDone: (r) {
         if (!mounted) return;
-        setState(() {
-          _doneCount++;
-          if (!r.ok) return;
-          var changed = false;
+        _doneCount++;
+        if (r.ok) {
           for (final b in r.books) {
             final url = (b.bookUrl ?? '').trim();
             if (url.isEmpty) continue;
@@ -866,29 +888,21 @@ class _OnlineBookStreamSwitchSheetState
               bookRelevanceScore(b, widget.bookTitle),
               _seq++,
             ));
-            changed = true;
           }
-          if (changed) {
-            _raw.sort((a, b) {
-              final c = b.$3.compareTo(a.$3);
-              return c != 0 ? c : a.$4.compareTo(b.$4);
-            });
-            final related = [
-              for (final e in _raw)
-                if (e.$3 >= 480) (e.$1, e.$2),
-            ];
-            _items = related.isNotEmpty
-                ? related
-                : [for (final e in _raw) (e.$1, e.$2)];
-          }
+        }
+        dirty = true;
+        uiTimer ??= Timer(const Duration(milliseconds: 220), () {
+          uiTimer = null;
+          if (mounted && dirty) flushList();
         });
       },
     );
+    uiTimer?.cancel();
     if (!mounted) return;
-    setState(() {
-      _searching = false;
-      if (_items.isEmpty) _error = '没有找到其他可用书源';
-    });
+    flushList(searching: false);
+    if (_items.isEmpty) {
+      setState(() => _error = '没有找到其他可用书源');
+    }
   }
 
   @override

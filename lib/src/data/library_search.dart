@@ -32,6 +32,8 @@ class LibrarySearch {
     final matches = <LibraryMatch>[];
     for (var b = 0; b < books.length && !_cancelled; b++) {
       final book = books[b];
+      await store.ensureChaptersLoaded(book.id);
+      if (_cancelled) break;
       final content = createBookContent(book, store);
       try {
         for (var i = 0; i < book.chapterCount && !_cancelled; i++) {

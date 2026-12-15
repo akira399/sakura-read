@@ -79,7 +79,14 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
     _file = File('${_dirs!.files}/book_sources.json');
     try {
       if (await _file!.exists()) {
-        final data = await readJson(_file!);
+        final len = await _file!.length();
+        final dynamic data;
+        if (len > 100 * 1024) {
+          final raw = await _file!.readAsString();
+          data = await compute(jsonDecode, raw);
+        } else {
+          data = await readJson(_file!);
+        }
         if (data is Map && data['sources'] is List) {
           for (final item in data['sources'] as List) {
             try {

@@ -74,7 +74,7 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
         await LegacyMigrator.migrateIfNeeded(db: db, filesDir: _dirs!.files);
         _books
           ..clear()
-          ..addAll(await db.loadAllBooks());
+          ..addAll(await db.loadBookSummaries());
         return;
       }
       try {
@@ -106,6 +106,39 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       if (b.id == id) return b;
     }
     return null;
+  }
+
+  final Map<String, Future<void>> _chapterLoads = {};
+
+  /// 按需从 SQLite 懒加载一本书的完整章节目录（700+ 本书启动后打开书时再读目录）。
+  Future<Book?> ensureChaptersLoaded(String id) async {
+    final b = byId(id);
+    if (b == null) return null;
+    if (b.chapters.isNotEmpty || b.storedChapterCount <= 0) return b;
+    final db = database;
+    if (db == null) return b;
+
+    final inflight = _chapterLoads[id];
+    if (inflight != null) {
+      await inflight;
+      return byId(id);
+    }
+
+    final future = () async {
+      final chapters = await db.loadChaptersForBook(id);
+      if (b.chapters.isEmpty && chapters.isNotEmpty) {
+        b.chapters.addAll(chapters);
+        b.storedChapterCount = chapters.length;
+        notifyListeners();
+      }
+    }();
+    _chapterLoads[id] = future;
+    try {
+      await future;
+    } finally {
+      _chapterLoads.remove(id);
+    }
+    return b;
   }
 
   bool containsPath(String path) => _books.any((b) => b.path == path);
@@ -244,6 +277,7 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
   /// 将已缓存的在线书籍合并导出为本地 `.txt` 文件；若无已缓存章节返回 null。
   Future<String?> exportCachedOnlineBookToTxt(Book book) async {
     if (book.format != BookFormat.online) return null;
+    await ensureChaptersLoaded(book.id);
     final dir = chapterCacheDir(book.id);
     if (!await dir.exists()) return null;
 

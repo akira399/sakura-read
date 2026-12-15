@@ -138,6 +138,7 @@ class SpoilerFreeMemoryService {
     int recentChapters = 4,
     int maxTotalChars = 7500,
   }) async {
+    await store.ensureChaptersLoaded(book.id);
     if (book.chapterCount == 0) {
       return SpoilerFreeContext(
         bookId: book.id,
@@ -176,7 +177,10 @@ class SpoilerFreeMemoryService {
             ? cleaned.substring(0, remaining)
             : cleaned;
         remaining -= snippet.length;
-        collected.add((idx, book.chapters[idx].title, snippet));
+        final chTitle = idx >= 0 && idx < book.chapters.length
+            ? book.chapters[idx].title
+            : '第 ${idx + 1} 章';
+        collected.add((idx, chTitle, snippet));
       }
 
       for (final item in collected.reversed) {

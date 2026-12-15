@@ -1,4 +1,6 @@
 // 在线搜索：一次输入，多源并发搜索；同书多源自动合并展示，详情页可切换来源。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/book_store.dart';
@@ -52,7 +54,14 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
   OnlineRepo? _repo;
 
   List<BookSource> _active = const [];
-  final Map<String, SourceSearchResult> _results = {};
+  final Map<String, _MergedBook> _groups = {};
+  final Set<String> _seenUrls = <String>{};
+  final List<SourceSearchResult> _failures = [];
+  List<_MergedBook> _cachedMerged = const [];
+  int _doneCount = 0;
+  int _rawCount = 0;
+  Timer? _uiTimer;
+  bool _dirty = false;
   bool _searching = false;
   int _searchSeq = 0;
 
@@ -74,9 +83,60 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
 
   @override
   void dispose() {
+    _uiTimer?.cancel();
     _repo?.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _consumeResult(SourceSearchResult r) {
+    _doneCount++;
+    _rawCount += r.books.length;
+    if (!r.ok) _failures.add(r);
+    var count = 0;
+    for (final b in r.books) {
+      if (count >= 40) break;
+      final url = (b.bookUrl ?? '').trim();
+      if (url.isEmpty) continue;
+      if (!_seenUrls.add('${r.source.bookSourceUrl}|$url')) continue;
+      count++;
+      final key = bookMergeKey(b);
+      var group = _groups[key];
+      if (group == null) {
+        group = _MergedBook()..order = _groups.length;
+        _groups[key] = group;
+      }
+      group.variants.add(OnlineBookVariant(r.source, b));
+      final s = bookRelevanceScore(b, _keyword);
+      if (s > group.rank) group.rank = s;
+    }
+    _dirty = true;
+    _scheduleUiFlush();
+  }
+
+  void _scheduleUiFlush() {
+    if (_uiTimer != null) return;
+    _uiTimer = Timer(const Duration(milliseconds: 220), () {
+      _uiTimer = null;
+      if (!mounted || !_dirty) return;
+      _flushUi();
+    });
+  }
+
+  void _flushUi({bool? searching}) {
+    _dirty = false;
+    final list = _groups.values.toList(growable: false);
+    list.sort((a, b) {
+      final c = b.rank.compareTo(a.rank);
+      if (c != 0) return c;
+      final c2 = b.variants.length.compareTo(a.variants.length);
+      if (c2 != 0) return c2;
+      return a.order.compareTo(b.order);
+    });
+    setState(() {
+      _cachedMerged = list;
+      if (searching != null) _searching = searching;
+    });
   }
 
   Future<void> _start() async {
@@ -91,12 +151,20 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
       return;
     }
 
+    _uiTimer?.cancel();
+    _uiTimer = null;
     final seq = ++_searchSeq;
     setState(() {
       _searching = true;
       _active = enabled;
       _keyword = key;
-      _results.clear();
+      _groups.clear();
+      _seenUrls.clear();
+      _failures.clear();
+      _cachedMerged = const [];
+      _doneCount = 0;
+      _rawCount = 0;
+      _dirty = false;
     });
 
     _repo?.dispose();
@@ -109,11 +177,13 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
       key,
       onSourceDone: (r) {
         if (!mounted || seq != _searchSeq) return;
-        setState(() => _results[r.source.bookSourceUrl] = r);
+        _consumeResult(r);
       },
     );
     if (!mounted || seq != _searchSeq) return;
-    setState(() => _searching = false);
+    _uiTimer?.cancel();
+    _uiTimer = null;
+    _flushUi(searching: false);
   }
 
   Future<void> _searchOptions() async {
@@ -164,48 +234,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     );
   }
 
-  /// 跨源合并：同名 + 同作者视为同一本书（保持书源顺序与首次出现顺序）。
-  List<_MergedBook> _merged() {
-    final groups = <String, _MergedBook>{};
-    final order = <String>[];
-    final seen = <String>{};
-    for (final s in _active) {
-      final r = _results[s.bookSourceUrl];
-      if (r == null) continue;
-      for (final b in r.books) {
-        final url = (b.bookUrl ?? '').trim();
-        if (url.isEmpty) continue;
-        if (!seen.add('${s.bookSourceUrl}|$url')) continue;
-        final key = bookMergeKey(b);
-        final g = groups.putIfAbsent(key, () {
-          order.add(key);
-          return _MergedBook();
-        });
-        g.variants.add(OnlineBookVariant(r.source, b));
-      }
-    }
-    // 相关性排序：完全匹配的书名排前；同分按来源数；再同分保持首次出现顺序。
-    final list = <_MergedBook>[];
-    for (final k in order) {
-      final g = groups[k]!;
-      g.order = list.length;
-      var best = 0;
-      for (final v in g.variants) {
-        final s = bookRelevanceScore(v.book, _keyword);
-        if (s > best) best = s;
-      }
-      g.rank = best;
-      list.add(g);
-    }
-    list.sort((a, b) {
-      final c = b.rank.compareTo(a.rank);
-      if (c != 0) return c;
-      final c2 = b.variants.length.compareTo(a.variants.length);
-      if (c2 != 0) return c2;
-      return a.order.compareTo(b.order);
-    });
-    return list;
-  }
+  /// 搜索设置 dialog helper above; results are incrementally aggregated into [_groups].
 
   @override
   Widget build(BuildContext context) {
@@ -234,9 +263,11 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
               icon: const Icon(Icons.stop_circle_outlined),
               onPressed: () {
                 _searchSeq++;
+                _uiTimer?.cancel();
+                _uiTimer = null;
                 _repo?.dispose();
                 _repo = null;
-                setState(() => _searching = false);
+                _flushUi(searching: false);
               },
             ),
           IconButton(
@@ -273,42 +304,47 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
       );
     }
     final scheme = Theme.of(context).colorScheme;
-    final merged = _merged();
-    var rawCount = 0;
-    var doneCount = 0;
-    final failures = <SourceSearchResult>[];
-    for (final s in _active) {
-      final r = _results[s.bookSourceUrl];
-      if (r == null) continue;
-      doneCount++;
-      rawCount += r.books.length;
-      if (!r.ok) failures.add(r);
-    }
+    final merged = _cachedMerged;
+    final headerCount =
+        1 +
+        (_failures.isNotEmpty ? 1 : 0) +
+        (!_searching && merged.isEmpty && _doneCount == _active.length ? 1 : 0);
 
-    return ListView(
+    return ListView.builder(
       padding: const EdgeInsets.only(bottom: 40),
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-          child: Text(
-            _searching
-                ? '已完成 $doneCount / ${_active.length} 个书源 · 已找到 ${merged.length} 本'
-                : '搜索完成：${merged.length} 本（原始 $rawCount 条 · $doneCount 个书源）',
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-          ),
-        ),
-        if (failures.isNotEmpty) _failuresNotice(context, failures),
-        if (!_searching && merged.isEmpty && doneCount == _active.length)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 26, 20, 10),
+      itemCount: headerCount + merged.length,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
             child: Text(
-              '没有找到结果',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+              _searching
+                  ? '已完成 $_doneCount / ${_active.length} 个书源 · 已找到 ${merged.length} 本'
+                  : '搜索完成：${merged.length} 本（原始 $_rawCount 条 · $_doneCount 个书源）',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
             ),
-          ),
-        for (final m in merged) _mergedTile(context, m),
-      ],
+          );
+        }
+        var cur = 1;
+        if (_failures.isNotEmpty) {
+          if (index == cur) return _failuresNotice(context, _failures);
+          cur++;
+        }
+        if (!_searching && merged.isEmpty && _doneCount == _active.length) {
+          if (index == cur) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 26, 20, 10),
+              child: Text(
+                '没有找到结果',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+              ),
+            );
+          }
+          cur++;
+        }
+        return _mergedTile(context, merged[index - headerCount]);
+      },
     );
   }
 

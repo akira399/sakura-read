@@ -178,6 +178,7 @@ class _BackupPageState extends State<BackupPage> {
       baseUrl: _urlCtrl.text,
       user: _userCtrl.text.trim(),
       pass: _passCtrl.text,
+      allowInsecureCert: widget.prefs.webdavAllowInsecureCert,
     );
     try {
       return await run(dav);
@@ -626,7 +627,28 @@ class _BackupPageState extends State<BackupPage> {
             style: const TextStyle(fontSize: 13),
             decoration: _fieldDeco('云端目录', hint: 'sakura-read/'),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 6),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              '允许自签名 HTTPS 证书',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              '适用于本地 NAS、Alist 或自建私有证书（仅 WebDAV 生效）',
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).colorScheme.onSurface
+                    .withValues(alpha: .6),
+              ),
+            ),
+            value: widget.prefs.webdavAllowInsecureCert,
+            onChanged: (v) {
+              setState(() => widget.prefs.setWebdavAllowInsecureCert(v));
+            },
+          ),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 10,
             runSpacing: 10,

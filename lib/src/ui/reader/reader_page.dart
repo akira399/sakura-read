@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 
 import '../../data/book_source.dart';
 import '../../data/book_store.dart';
+import '../../data/chinese_converter.dart';
 import '../../data/epub_parser.dart';
 import '../../data/image_header.dart';
 import '../../data/models.dart';
@@ -35,6 +36,7 @@ import '../../platform/url_launcher.dart';
 import '../../source/source_store.dart';
 import '../source/source_switch_sheet.dart';
 import '../widgets/battery_badge.dart';
+import '../widgets/tts_mini_player.dart';
 import 'cover_turn.dart';
 import 'page_snap_physics.dart';
 import 'reader_settings_panel.dart';
@@ -67,6 +69,7 @@ class ReaderPage extends StatefulWidget {
     this.charOffset,
     this.textPurifier,
     this.onAskAi,
+    this.forceReflow = false,
   });
 
   /// 可选全局正文净化钩子（当页面未单独传入 [textPurifier] 时生效）。
@@ -82,6 +85,7 @@ class ReaderPage extends StatefulWidget {
   final int? charOffset;
   final ReaderTextPurifier? textPurifier;
   final ReaderAskAiCallback? onAskAi;
+  final bool forceReflow;
 
   @override
   State<ReaderPage> createState() => _ReaderPageState();
@@ -166,6 +170,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   /// 当前章节的朗读段落（含原文偏移，用于自动跟随）。
   List<SpeechParagraph> _ttsParagraphs = const [];
 
+  String _lastChineseConvert = 'off';
+
   Book? get _book => widget.store.byId(widget.bookId);
 
   TextStyle get _textStyle => TextStyle(
@@ -182,11 +188,32 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     final book = _book;
+    if (book != null &&
+        book.format == BookFormat.epub &&
+        widget.prefs.preferEpubOriginal &&
+        !widget.forceReflow) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => EpubDocumentPage(
+              book: book,
+              store: widget.store,
+              prefs: widget.prefs,
+              chapter: widget.chapterIndex ?? book.safeChapterIndex,
+            ),
+          ),
+        );
+      });
+      return;
+    }
     _chapterIndex = widget.chapterIndex ?? book?.safeChapterIndex ?? 0;
     _targetOffset = widget.charOffset ?? book?.charOffset ?? 0;
+    _lastChineseConvert = widget.prefs.chineseConvert;
     WidgetsBinding.instance.addObserver(this);
     widget.prefs.addListener(_onPrefsChanged);
     _annotations.addListener(_onAnnotationsChanged);
+    _tts.addListener(_onTtsStateChanged);
     unawaited(_annotations.loadForBook(widget.bookId));
     _enterImmersive();
     _loadChapter(revealBars: true);
@@ -213,13 +240,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _saveTimer?.cancel();
     _readTimer?.cancel();
     _settleReading();
-    // 退出阅读器时停止朗读，避免后台继续播报
-    if (_tts.speaking || _ttsActive) {
-      _tts.onParagraph = null;
-      _tts.onFinished = null;
+    // 按设置决定退出阅读页时是否继续后台听书
+    _tts.onParagraph = null;
+    _tts.onFinished = null;
+    _tts.onSleepStopped = null;
+    if (!widget.prefs.ttsContinueOnExitReader &&
+        (_tts.speaking || _tts.paused || _ttsActive)) {
       unawaited(_tts.stop());
     }
     _xrayRev.dispose();
+    _tts.removeListener(_onTtsStateChanged);
     _annotations.removeListener(_onAnnotationsChanged);
     _annotations.dispose();
     PetStore.shared?.setReaderActive(false);
@@ -285,11 +315,57 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
+  void _onTtsStateChanged() {
+    if (!mounted) return;
+    if (_ttsActive && !_tts.speaking && !_tts.paused && _tts.total == 0) {
+      _ttsActive = false;
+    }
+    setState(() {});
+  }
+
+  ({int chapter, int start, int end})? get _currentTtsHighlightRange {
+    if (!_ttsActive || (!_tts.speaking && !_tts.paused)) return null;
+    final idx = _tts.index;
+    if (idx < 0 || idx >= _ttsParagraphs.length) return null;
+    final p = _ttsParagraphs[idx];
+    final s = p.offset.clamp(0, _chapterText.length);
+    var e = idx + 1 < _ttsParagraphs.length
+        ? _ttsParagraphs[idx + 1].offset.clamp(s, _chapterText.length)
+        : _chapterText.length;
+    while (e > s) {
+      final c = _chapterText.codeUnitAt(e - 1);
+      if (c == 0x0A || c == 0x0D || c == 0x20 || c == 0x3000) {
+        e--;
+      } else {
+        break;
+      }
+    }
+    if (e <= s) return null;
+    return (chapter: _chapterIndex, start: s, end: e);
+  }
+
+  String _chapterTitleFor(int index) {
+    final chapters = _book?.chapters;
+    if (chapters != null && index >= 0 && index < chapters.length) {
+      final t = chapters[index].title.trim();
+      if (t.isNotEmpty) return t;
+    }
+    return '第 ${index + 1} 章';
+  }
+
   void _onPrefsChanged() {
     if (!mounted) return;
     _syncKeepAwake();
     _syncVolumeKeys();
-    setState(() {});
+    final convert = widget.prefs.chineseConvert;
+    if (convert != _lastChineseConvert) {
+      _lastChineseConvert = convert;
+      unawaited(_loadChapter());
+      return;
+    }
+    setState(() {
+      _reconcileFlow();
+    });
   }
 
   /// 音量键翻页开关变化时，同步给原生层（避免无谓地拦截音量键）。
@@ -352,6 +428,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     try {
       final book = _book;
       if (book == null) throw '这本书不在书架里了';
+      await widget.store.ensureChaptersLoaded(book.id);
       _content ??= createBookContent(book, widget.store);
       // 插图目录（EPUB 专用；图片在导入时已抽到 <cacheDir>/img/）
       final imgDir = '${widget.store.chapterCacheDir(book.id).path}/img';
@@ -388,6 +465,26 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           _reconcileFlow();
         }
       });
+      // 如果当前本书本章节正在后台听书，重新打开阅读页时无损接回控制条与段落跟随
+      final reattachTts =
+          (_tts.speaking || _tts.paused) &&
+          _tts.activeBookId == book.id &&
+          _tts.activeChapterIndex == _chapterIndex;
+      if (reattachTts) {
+        if (_tts.activeSpeechParagraphs.isNotEmpty) {
+          _ttsParagraphs = _tts.activeSpeechParagraphs;
+        } else {
+          _ttsParagraphs = splitForSpeechWithOffsets(_chapterText);
+        }
+        _ttsActive = true;
+        _tts.onParagraph = _onTtsParagraph;
+        _tts.onFinished = _onTtsChapterFinished;
+        _tts.onSleepStopped = () {
+          if (!mounted) return;
+          setState(() => _ttsActive = false);
+          _toastLate('已按定时设置停止朗读');
+        };
+      }
       if (prePages != null) {
         _afterPageChanged();
         unawaited(_preloadChapter(_chapterIndex + 1));
@@ -414,8 +511,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   String _processText(int chapterIndex, String raw) {
     final purifier = widget.textPurifier ?? ReaderPage.defaultTextPurifier;
+    final convertMode = widget.prefs.chineseConvert;
     final key =
-        '${chapterIndex}_${widget.prefs.paragraphIndent}_${purifier.hashCode}';
+        '${chapterIndex}_${widget.prefs.paragraphIndent}_${convertMode}_${purifier.hashCode}';
     final cached = _cache.getProcessedText(key);
     if (cached != null) return cached;
     var text = raw
@@ -429,6 +527,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         sourceUrl: _book?.sourceUrl,
       );
     }
+    text = ChineseConverter.convert(text, convertMode);
     final title = (_book?.chapters[chapterIndex].title ?? '').trim();
     String squash(String s) => s.replaceAll(RegExp(r'[\s\u3000]+'), '');
     final t = squash(title);
@@ -522,14 +621,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         '${_effectiveMarginH.toStringAsFixed(1)}|'
         '${p.fontFamily}|${p.paragraphIndent}|${p.textJustify}|${p.pageMode.name}|'
         '${p.readerPaddingTop}|${p.readerPaddingBottom}|'
+        '${p.chineseConvert}|${p.pageTurnContinuation}|'
         '${chapterText.length}|${chapterText.hashCode}';
   }
 
   Size _bodySize() {
     final width = (_contentWidth).clamp(60, 4000).toDouble();
-    final height = (_viewport.height - _topReserve - _bottomReserve)
-        .clamp(60, 4000)
-        .toDouble();
+    final contReserve = widget.prefs.pageTurnContinuation ? 18.0 : 0.0;
+    final height =
+        (_viewport.height - _topReserve - _bottomReserve - contReserve)
+            .clamp(60, 4000)
+            .toDouble();
     return Size(width, height);
   }
 
@@ -726,6 +828,28 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _flowIndex = 0;
       return;
     }
+    String? continuationFor(String text, List<PageSlice> pages, int i) {
+      if (!widget.prefs.pageTurnContinuation || i <= 0 || i >= pages.length) {
+        return null;
+      }
+      final cur = pages[i];
+      if (cur.start <= 0 || cur.start >= text.length) return null;
+      if (text.codeUnitAt(cur.start - 1) == 0x0A) return null;
+      final prevText = _sliceText(text, pages[i - 1]).trimRight();
+      if (prevText.isEmpty) return null;
+      final lines = prevText.split('\n');
+      for (var k = lines.length - 1; k >= 0; k--) {
+        final line = lines[k].trim();
+        if (line.isEmpty || line.startsWith(EpubParser.imageMarkerPrefix)) {
+          continue;
+        }
+        return line.length > 26
+            ? '…${line.substring(line.length - 26)}'
+            : '…$line';
+      }
+      return null;
+    }
+
     final flow = <_FlowPage>[];
     // 头部：上一章最后一页（用于往回翻的平滑衔接）
     final prevPages = _cachedPagesOf(_chapterIndex - 1);
@@ -737,28 +861,38 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           _sliceText(prevText, prevPages.last),
           prevPages.last.start,
           prevPages.last.blocks,
+          continuationFor(prevText, prevPages, prevPages.length - 1),
         ),
       );
     }
     final head = flow.length;
     // 本章全部页
     final curText = _textOfChapter(_chapterIndex) ?? _chapterText;
-    for (final p in _pages) {
+    for (var i = 0; i < _pages.length; i++) {
+      final p = _pages[i];
       flow.add(
-        _FlowPage(_chapterIndex, _sliceText(curText, p), p.start, p.blocks),
+        _FlowPage(
+          _chapterIndex,
+          _sliceText(curText, p),
+          p.start,
+          p.blocks,
+          continuationFor(curText, _pages, i),
+        ),
       );
     }
     // 下一章全部页（已预加载时纳入，可以连续向前翻过章界）
     final nextPages = _cachedPagesOf(_chapterIndex + 1);
     final nextText = _textOfChapter(_chapterIndex + 1);
     if (nextPages != null && nextText != null) {
-      for (final p in nextPages) {
+      for (var i = 0; i < nextPages.length; i++) {
+        final p = nextPages[i];
         flow.add(
           _FlowPage(
             _chapterIndex + 1,
             _sliceText(nextText, p),
             p.start,
             p.blocks,
+            continuationFor(nextText, nextPages, i),
           ),
         );
       }
@@ -1264,17 +1398,24 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
     final mode = widget.prefs.pageMode;
     final book = _book;
-    final chapter = book?.chapters[_chapterIndex];
+    final chapter =
+        (book != null &&
+            _chapterIndex >= 0 &&
+            _chapterIndex < book.chapters.length)
+        ? book.chapters[_chapterIndex]
+        : null;
 
     final darkPaper =
         ThemeData.estimateBrightnessForColor(bg.color) == Brightness.dark;
     final align = widget.prefs.textJustify ? TextAlign.justify : TextAlign.left;
+    final ttsRange = _currentTtsHighlightRange;
     Widget reader;
     if (mode == PageTurnMode.scroll) {
       reader = _ScrollReader(
         key: _scrollKey,
         namePattern: widget.prefs.xrayHighlight ? _xray?.pattern : null,
         nameColor: Theme.of(context).colorScheme.primary,
+        ttsRange: ttsRange,
         annotationsForChapter: _annotations.forChapter,
         darkPaper: darkPaper,
         textAlign: align,
@@ -1364,6 +1505,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         key: _pagerKey,
         namePattern: widget.prefs.xrayHighlight ? _xray?.pattern : null,
         nameColor: Theme.of(context).colorScheme.primary,
+        ttsRange: ttsRange,
         annotationsForChapter: _annotations.forChapter,
         darkPaper: darkPaper,
         pages: _flow,
@@ -1459,7 +1601,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   /// 全书进度（0~1）。
   double get progress {
     final book = _book;
-    if (book == null || book.chapterCount == 0) return 0;
+    if (book == null ||
+        book.chapters.isEmpty ||
+        _chapterIndex < 0 ||
+        _chapterIndex >= book.chapters.length) {
+      return book?.progress ?? 0;
+    }
     final chapter = book.chapters[_chapterIndex];
     final local = widget.prefs.pageMode == PageTurnMode.scroll
         ? (chapter.charCount > 0
@@ -1564,6 +1711,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             color: nameColor,
             pattern: widget.prefs.xrayHighlight ? _xray?.pattern : null,
             annotations: _annotations.forChapter(fp.chapter),
+            ttsRange:
+                _currentTtsHighlightRange
+                        is ({int chapter, int start, int end}) &&
+                    _currentTtsHighlightRange!.chapter == fp.chapter
+                ? (
+                    start: _currentTtsHighlightRange!.start,
+                    end: _currentTtsHighlightRange!.end,
+                  )
+                : null,
             darkPaper: darkPaper,
             imageDir: _imageDir,
             textAlign: align,
@@ -1743,12 +1899,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   void _jumpToProgress(double value) {
     final book = _book;
-    if (book == null || book.totalChars <= 0) return;
+    if (book == null || book.totalChars <= 0 || book.chapters.isEmpty) return;
     final target = (value.clamp(0.0, 1.0) * book.totalChars).round();
     var acc = 0;
-    for (var i = 0; i < book.chapterCount; i++) {
+    for (var i = 0; i < book.chapters.length; i++) {
       final count = book.chapters[i].charCount;
-      if (target <= acc + count || i == book.chapterCount - 1) {
+      if (target <= acc + count || i == book.chapters.length - 1) {
         final offset = (target - acc).clamp(0, count).toInt();
         _goToChapter(i, offset);
         return;
@@ -2038,6 +2194,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _toastLate('已按定时设置停止朗读');
     };
     setState(() => _ttsActive = true);
+    if (!await NativeBridge.hasNotificationPermission()) {
+      unawaited(NativeBridge.requestNotificationPermission());
+    }
+    if (!mounted) return;
+    _tts.setActiveSession(
+      bookId: widget.bookId,
+      chapterIndex: _chapterIndex,
+      bookTitle: _book?.title ?? '樱读听书',
+      chapterTitle: _chapterTitleFor(_chapterIndex),
+      paragraphs: _ttsParagraphs,
+    );
+    unawaited(_tts.setFloatingOverlayEnabled(widget.prefs.ttsFloatingOverlay));
     await _tts.start(
       _ttsParagraphs.map((p) => p.text).toList(),
       from: from,
@@ -2188,6 +2356,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_ttsParagraphs.isEmpty) return;
     _tts.onParagraph = _onTtsParagraph;
     _tts.onFinished = _onTtsChapterFinished;
+    _tts.setActiveSession(
+      bookId: widget.bookId,
+      chapterIndex: _chapterIndex,
+      bookTitle: _book?.title ?? '樱读听书',
+      chapterTitle: _chapterTitleFor(_chapterIndex),
+      paragraphs: _ttsParagraphs,
+    );
+    unawaited(_tts.setFloatingOverlayEnabled(widget.prefs.ttsFloatingOverlay));
     await _tts.start(
       _ttsParagraphs.map((p) => p.text).toList(),
       rate: widget.prefs.ttsRate,
@@ -2390,6 +2566,48 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   title: const Text(
                     '读完整章自动下一章',
                     style: TextStyle(fontSize: 13.5),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: widget.prefs.ttsContinueOnExitReader,
+                  onChanged: widget.prefs.setTtsContinueOnExitReader,
+                  title: const Text(
+                    '退出阅读页后继续听书',
+                    style: TextStyle(fontSize: 13.5),
+                  ),
+                  subtitle: const Text(
+                    '开启后切回书架或用其他应用时仍持续播报',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: widget.prefs.ttsFloatingOverlay,
+                  onChanged: (next) async {
+                    if (!next) {
+                      widget.prefs.setTtsFloatingOverlay(false);
+                      await _tts.setFloatingOverlayEnabled(false);
+                      return;
+                    }
+                    final granted = await ensureOverlayPermissionWithGuide(
+                      sheetContext,
+                    );
+                    if (!mounted) return;
+                    if (granted) {
+                      widget.prefs.setTtsFloatingOverlay(true);
+                      await _tts.setFloatingOverlayEnabled(true);
+                    }
+                  },
+                  title: const Text(
+                    '后台听书悬浮窗',
+                    style: TextStyle(fontSize: 13.5),
+                  ),
+                  subtitle: const Text(
+                    '切到其他应用时显示可拖动听书小气泡（需悬浮窗权限）',
+                    style: TextStyle(fontSize: 11.5),
                   ),
                 ),
               ],
@@ -3267,6 +3485,7 @@ class _ReaderRichText extends StatelessWidget {
     this.baseOffset = 0,
     this.pattern,
     this.annotations = const <ReaderAnnotation>[],
+    this.ttsRange,
     this.darkPaper = false,
     this.scaler,
     this.textAlign = TextAlign.left,
@@ -3278,6 +3497,7 @@ class _ReaderRichText extends StatelessWidget {
   final Color color;
   final RegExp? pattern;
   final List<ReaderAnnotation> annotations;
+  final ({int start, int end})? ttsRange;
   final bool darkPaper;
   final TextScaler? scaler;
   final TextAlign textAlign;
@@ -3301,8 +3521,15 @@ class _ReaderRichText extends StatelessWidget {
         ));
       }
     }
+    final localTtsStart = ttsRange == null
+        ? -1
+        : (ttsRange!.start - baseOffset).clamp(0, len);
+    final localTtsEnd = ttsRange == null
+        ? -1
+        : (ttsRange!.end - baseOffset).clamp(0, len);
+    final hasTts = ttsRange != null && localTtsEnd > localTtsStart;
 
-    if (nameMatches.isEmpty && localHighlights.isEmpty) {
+    if (nameMatches.isEmpty && localHighlights.isEmpty && !hasTts) {
       return Text(text, style: style, textScaler: scaler, textAlign: textAlign);
     }
 
@@ -3316,6 +3543,10 @@ class _ReaderRichText extends StatelessWidget {
       cuts.add(h.start);
       cuts.add(h.end);
     }
+    if (hasTts) {
+      cuts.add(localTtsStart);
+      cuts.add(localTtsEnd);
+    }
     final points = cuts.toList()..sort();
 
     final spans = <TextSpan>[];
@@ -3324,6 +3555,7 @@ class _ReaderRichText extends StatelessWidget {
       final b = points[i + 1];
       if (b <= a) continue;
       final isName = nameMatches.any((m) => m.start <= a && m.end >= b);
+      final isTts = hasTts && localTtsStart <= a && localTtsEnd >= b;
       Color? bgFill;
       Color? underlineColor;
       for (final h in localHighlights) {
@@ -3332,21 +3564,31 @@ class _ReaderRichText extends StatelessWidget {
           underlineColor = h.underline;
         }
       }
-      if (!isName && bgFill == null) {
+      if (!isName && !isTts && bgFill == null) {
         spans.add(TextSpan(text: text.substring(a, b)));
       } else {
         spans.add(
           TextSpan(
             text: text.substring(a, b),
             style: TextStyle(
-              color: isName ? color : null,
-              fontWeight: isName ? FontWeight.w600 : null,
-              backgroundColor: bgFill,
-              decoration: underlineColor != null
+              color: isTts ? color : null,
+              // 人物（X-Ray）高亮改用浅虚线下划线，避免正文中突然出现刺眼粉红文字
+              backgroundColor:
+                  bgFill ??
+                  (isTts
+                      ? color.withValues(alpha: darkPaper ? 0.22 : 0.14)
+                      : isName
+                      ? color.withValues(alpha: darkPaper ? 0.14 : 0.08)
+                      : null),
+              decoration: (underlineColor != null || isName)
                   ? TextDecoration.underline
                   : null,
-              decorationColor: underlineColor?.withValues(alpha: 0.65),
-              decorationStyle: TextDecorationStyle.solid,
+              decorationColor: (underlineColor ?? color).withValues(
+                alpha: underlineColor != null ? 0.65 : 0.45,
+              ),
+              decorationStyle: underlineColor != null
+                  ? TextDecorationStyle.solid
+                  : TextDecorationStyle.dotted,
             ),
           ),
         );
@@ -3368,6 +3610,7 @@ class _PagedReader extends StatefulWidget {
     this.namePattern,
     required this.nameColor,
     required this.annotationsForChapter,
+    this.ttsRange,
     required this.darkPaper,
     required this.backdrop,
     required this.marginH,
@@ -3395,6 +3638,7 @@ class _PagedReader extends StatefulWidget {
   final Color nameColor;
 
   final List<ReaderAnnotation> Function(int chapter) annotationsForChapter;
+  final ({int chapter, int start, int end})? ttsRange;
   final bool darkPaper;
 
   /// 页面不透明底色（阅读背景色），保证覆盖 / 淡入动画不会透出下页文字。
@@ -3564,6 +3808,14 @@ class _PagedReaderState extends State<_PagedReader> {
                         color: widget.nameColor,
                         pattern: widget.namePattern,
                         annotations: widget.annotationsForChapter(fp.chapter),
+                        ttsRange:
+                            widget.ttsRange != null &&
+                                widget.ttsRange!.chapter == fp.chapter
+                            ? (
+                                start: widget.ttsRange!.start,
+                                end: widget.ttsRange!.end,
+                              )
+                            : null,
                         darkPaper: widget.darkPaper,
                         imageDir: widget.imageDir,
                         textAlign: widget.textAlign,
@@ -3628,12 +3880,14 @@ class _FlowPage {
     this.text,
     this.startOffset, [
     this.blocks = const [],
+    this.continuationHint,
   ]);
 
   final int chapter;
   final String text;
   final int startOffset;
   final List<PageBlock> blocks;
+  final String? continuationHint;
 }
 
 /// 单页图文混排画布（覆盖 / 滑动 / 淡入 / 仿真共用的纯文本或图文块渲染）。
@@ -3645,6 +3899,7 @@ class _PageContentView extends StatelessWidget {
     required this.darkPaper,
     this.pattern,
     this.annotations = const <ReaderAnnotation>[],
+    this.ttsRange,
     this.imageDir,
     this.textAlign = TextAlign.left,
   });
@@ -3654,6 +3909,7 @@ class _PageContentView extends StatelessWidget {
   final Color color;
   final RegExp? pattern;
   final List<ReaderAnnotation> annotations;
+  final ({int start, int end})? ttsRange;
   final bool darkPaper;
   final String? imageDir;
   final TextAlign textAlign;
@@ -3661,60 +3917,84 @@ class _PageContentView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final blocks = page.blocks;
+    final Widget body;
     if (blocks.isEmpty) {
-      return _ReaderRichText(
+      body = _ReaderRichText(
         text: page.text,
         baseOffset: page.startOffset,
         style: style,
         color: color,
         pattern: pattern,
         annotations: annotations,
+        ttsRange: ttsRange,
         darkPaper: darkPaper,
         scaler: TextScaler.noScaling,
         textAlign: textAlign,
       );
-    }
-
-    final onlyImages = blocks.every((b) => b is PageImageBlock);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisAlignment: onlyImages
-          ? MainAxisAlignment.center
-          : MainAxisAlignment.start,
-      children: [
-        for (var i = 0; i < blocks.length; i++)
-          switch (blocks[i]) {
-            PageTextBlock(:final start, :final text, :final bottomGap) =>
-              Padding(
-                padding: EdgeInsets.only(
-                  bottom: i + 1 < blocks.length ? bottomGap : 0,
-                ),
-                child: _ReaderRichText(
-                  text: text,
-                  baseOffset: start,
-                  style: style,
-                  color: color,
-                  pattern: pattern,
-                  annotations: annotations,
-                  darkPaper: darkPaper,
-                  scaler: TextScaler.noScaling,
-                  textAlign: textAlign,
-                ),
-              ),
-            PageImageBlock(:final imageName, :final width, :final height) =>
-              Padding(
-                padding: EdgeInsets.symmetric(vertical: onlyImages ? 0 : 4),
-                child: Center(
-                  child: BookImage(
-                    name: imageName,
-                    dir: imageDir,
-                    width: width,
-                    height: height,
+    } else {
+      final onlyImages = blocks.every((b) => b is PageImageBlock);
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisAlignment: onlyImages
+            ? MainAxisAlignment.center
+            : MainAxisAlignment.start,
+        children: [
+          for (var i = 0; i < blocks.length; i++)
+            switch (blocks[i]) {
+              PageTextBlock(:final start, :final text, :final bottomGap) =>
+                Padding(
+                  padding: EdgeInsets.only(
+                    bottom: i + 1 < blocks.length ? bottomGap : 0,
+                  ),
+                  child: _ReaderRichText(
+                    text: text,
+                    baseOffset: start,
+                    style: style,
+                    color: color,
+                    pattern: pattern,
+                    annotations: annotations,
+                    ttsRange: ttsRange,
                     darkPaper: darkPaper,
+                    scaler: TextScaler.noScaling,
+                    textAlign: textAlign,
                   ),
                 ),
-              ),
-          },
+              PageImageBlock(:final imageName, :final width, :final height) =>
+                Padding(
+                  padding: EdgeInsets.symmetric(vertical: onlyImages ? 0 : 4),
+                  child: Center(
+                    child: BookImage(
+                      name: imageName,
+                      dir: imageDir,
+                      width: width,
+                      height: height,
+                      darkPaper: darkPaper,
+                    ),
+                  ),
+                ),
+            },
+        ],
+      );
+    }
+    final hint = page.continuationHint;
+    if (hint == null) return body;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(
+            '上页续：$hint',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.25,
+              color: style.color?.withValues(alpha: darkPaper ? 0.50 : 0.42),
+            ),
+          ),
+        ),
+        Expanded(child: body),
       ],
     );
   }
@@ -3742,6 +4022,7 @@ class _ScrollReader extends StatefulWidget {
     this.namePattern,
     required this.nameColor,
     required this.annotationsForChapter,
+    this.ttsRange,
     required this.darkPaper,
     required this.marginH,
     required this.topReserve,
@@ -3773,6 +4054,7 @@ class _ScrollReader extends StatefulWidget {
   /// 人名高亮颜色。
   final Color nameColor;
   final List<ReaderAnnotation> Function(int chapter) annotationsForChapter;
+  final ({int chapter, int start, int end})? ttsRange;
   final bool darkPaper;
   final double marginH;
   final double topReserve;
@@ -4138,6 +4420,11 @@ class _ScrollReaderState extends State<_ScrollReader> {
                 color: widget.nameColor,
                 pattern: widget.namePattern,
                 annotations: widget.annotationsForChapter(_paraChapter[index]),
+                ttsRange:
+                    widget.ttsRange != null &&
+                        widget.ttsRange!.chapter == _paraChapter[index]
+                    ? (start: widget.ttsRange!.start, end: widget.ttsRange!.end)
+                    : null,
                 darkPaper: widget.darkPaper,
                 scaler: TextScaler.noScaling,
                 textAlign: widget.textAlign,
@@ -4384,7 +4671,7 @@ class _ChapterListState extends State<_ChapterList> {
       child: ListView.builder(
         controller: _controller,
         itemExtent: _rowHeight,
-        itemCount: book.chapterCount,
+        itemCount: book.chapters.length,
         itemBuilder: (context, index) {
           final isCurrent = index == widget.currentIndex;
           final chapter = book.chapters[index];

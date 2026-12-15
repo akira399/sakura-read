@@ -201,6 +201,8 @@ void main() {
     expect(book.charOffset, 88);
     expect(book.pinned, isTrue);
     expect(book.group, '玄幻');
+    expect(book.chapterCount, 2);
+    await reloaded.ensureChaptersLoaded('ol-1');
     expect(book.chapters, hasLength(2));
 
     await reloaded.removeById('ol-1');

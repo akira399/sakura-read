@@ -127,6 +127,47 @@ class NativeBridge {
     return ok ?? false;
   }
 
+  /// 是否已授予悬浮窗（显示在其他应用上层）权限。
+  static Future<bool> canDrawOverlays() async {
+    if (!_supported) return true;
+    final ok = await _invoke<bool>('canDrawOverlays');
+    return ok ?? true;
+  }
+
+  /// 跳转系统悬浮窗授权页。
+  static Future<void> requestOverlayPermission() async {
+    await _invoke<void>('requestOverlayPermission');
+  }
+
+  /// 是否已授予通知栏权限（Android 13+）。
+  static Future<bool> hasNotificationPermission() async {
+    if (!_supported) return true;
+    final ok = await _invoke<bool>('hasNotificationPermission');
+    return ok ?? true;
+  }
+
+  /// 请求通知栏权限（Android 13+）。
+  static Future<void> requestNotificationPermission() async {
+    await _invoke<void>('requestNotificationPermission');
+  }
+
+  /// 是否已加入电池优化（后台省电）白名单。
+  static Future<bool> isIgnoringBatteryOptimizations() async {
+    if (!_supported) return true;
+    final ok = await _invoke<bool>('isIgnoringBatteryOptimizations');
+    return ok ?? true;
+  }
+
+  /// 请求忽略电池优化，降低后台听书被系统清理的概率。
+  static Future<void> requestIgnoreBatteryOptimizations() async {
+    await _invoke<void>('requestIgnoreBatteryOptimizations');
+  }
+
+  /// 即时同步后台听书悬浮窗开关状态到前台服务。
+  static Future<void> setTtsFloatingOverlay(bool enabled) async {
+    await _invoke<void>('ttsSetFloatingOverlay', enabled);
+  }
+
   // ---------- 音量键翻页 ----------
 
   /// 原生 → Dart 的事件通道（volumekey 由原生 onKeyDown 主动 invoke）。

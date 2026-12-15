@@ -731,7 +731,7 @@ String _decodeWith(Uint8List bytes, String? cs) {
   if (cs != null) {
     if (cs.contains('gb')) {
       try {
-        return gbk.decode(bytes);
+        return gbk.decode(bytes, allowMalformed: true);
       } catch (_) {
         // 落到兜底
       }
@@ -744,13 +744,28 @@ String _decodeWith(Uint8List bytes, String? cs) {
       }
     }
   }
-  // 兜底链：严格 UTF-8 → GBK → 宽松 UTF-8
+  // 兜底链：严格 UTF-8 → GBK 与 UTF-8 坏字符数比较
   try {
     return utf8.decode(bytes);
   } catch (_) {}
+  String? gbkText;
   try {
-    final t = gbk.decode(bytes);
-    if (!t.contains('\uFFFD')) return t;
+    gbkText = gbk.decode(bytes, allowMalformed: true);
   } catch (_) {}
-  return utf8.decode(bytes, allowMalformed: true);
+  final utf8Text = utf8.decode(bytes, allowMalformed: true);
+  if (gbkText != null) {
+    final gbkBad = _badCharCount(gbkText);
+    final utf8Bad = _badCharCount(utf8Text);
+    if (gbkBad == 0 || gbkBad < utf8Bad) return gbkText;
+  }
+  return utf8Text;
+}
+
+int _badCharCount(String text) {
+  final limit = text.length > 65536 ? 65536 : text.length;
+  var count = 0;
+  for (var i = 0; i < limit; i++) {
+    if (text.codeUnitAt(i) == 0xFFFD) count++;
+  }
+  return count;
 }

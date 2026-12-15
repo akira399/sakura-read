@@ -10,6 +10,7 @@ import '../../data/tts_voice_catalog.dart';
 import '../../data/tts_voice_store.dart';
 import '../../platform/native_bridge.dart';
 import '../../platform/tts_service.dart';
+import '../../ui/widgets/tts_mini_player.dart';
 
 /// 听书与离线语音设置页：引擎检测、系统音色、离线语音包下载与 AI 分角色朗读。
 class TtsSettingsPage extends StatefulWidget {
@@ -21,7 +22,8 @@ class TtsSettingsPage extends StatefulWidget {
   State<TtsSettingsPage> createState() => _TtsSettingsPageState();
 }
 
-class _TtsSettingsPageState extends State<TtsSettingsPage> {
+class _TtsSettingsPageState extends State<TtsSettingsPage>
+    with WidgetsBindingObserver {
   List<String>? _ttsEngines;
   List<String>? _ttsVoices;
   bool _ttsVoicesLoading = false;
@@ -29,10 +31,73 @@ class _TtsSettingsPageState extends State<TtsSettingsPage> {
   String? _ttsProbeResult;
   bool _ttsProbeOk = false;
 
+  bool _hasNotifPerm = true;
+  bool _hasOverlayPerm = false;
+  bool _ignoringBattery = true;
+  bool _pendingEnableOverlay = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(TtsVoiceStore.instance.refresh());
+    unawaited(_refreshBackgroundPermissions());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshBackgroundPermissions());
+    }
+  }
+
+  Future<void> _refreshBackgroundPermissions() async {
+    final results = await Future.wait<bool>([
+      NativeBridge.hasNotificationPermission(),
+      NativeBridge.canDrawOverlays(),
+      NativeBridge.isIgnoringBatteryOptimizations(),
+    ]);
+    if (!mounted) return;
+    final hasNotif = results[0];
+    final hasOverlay = results[1];
+    final ignoringBattery = results[2];
+    setState(() {
+      _hasNotifPerm = hasNotif;
+      _hasOverlayPerm = hasOverlay;
+      _ignoringBattery = ignoringBattery;
+    });
+    if (_pendingEnableOverlay && hasOverlay) {
+      _pendingEnableOverlay = false;
+      widget.prefs.setTtsFloatingOverlay(true);
+      await TtsService.instance.setFloatingOverlayEnabled(true);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已获取悬浮窗权限并开启后台听书悬浮窗')));
+      }
+    }
+  }
+
+  Future<void> _toggleFloatingOverlay(bool next) async {
+    if (!next) {
+      _pendingEnableOverlay = false;
+      widget.prefs.setTtsFloatingOverlay(false);
+      await TtsService.instance.setFloatingOverlayEnabled(false);
+      return;
+    }
+    if (await NativeBridge.canDrawOverlays()) {
+      widget.prefs.setTtsFloatingOverlay(true);
+      await TtsService.instance.setFloatingOverlayEnabled(true);
+      return;
+    }
+    if (!mounted) return;
+    _pendingEnableOverlay = true;
+    await ensureOverlayPermissionWithGuide(context);
   }
 
   @override
@@ -371,8 +436,180 @@ class _TtsSettingsPageState extends State<TtsSettingsPage> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 14),
+                _backgroundPlaybackCard(context, sakura, scheme),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _backgroundPlaybackCard(
+    BuildContext context,
+    SakuraColors sakura,
+    ColorScheme scheme,
+  ) {
+    Widget badge(bool granted, String yes, String no) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: granted
+              ? scheme.primary.withValues(alpha: 0.14)
+              : scheme.errorContainer.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          granted ? yes : no,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: granted ? scheme.primary : scheme.onErrorContainer,
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      color: sakura.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: sakura.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: AnimatedBuilder(
+          animation: widget.prefs,
+          builder: (context, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SakuraIconBadge(
+                    glyph: SakuraGlyph.audio,
+                    color: scheme.secondary,
+                    size: 38,
+                    iconSize: 19,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '后台听书与权限引导',
+                          style: TextStyle(
+                            color: sakura.inkPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          '切出应用或锁屏时由媒体前台服务持续保活，支持耳机断连与来电自动暂停',
+                          style: TextStyle(
+                            color: sakura.inkSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: widget.prefs.ttsContinueOnExitReader,
+                onChanged: widget.prefs.setTtsContinueOnExitReader,
+                secondary: const Icon(Icons.headphones_rounded),
+                title: const Text(
+                  '退出阅读页后继续听书',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  '开启后返回书架或切到其他应用都会继续朗读，并显示迷你播控条；关闭则退出即停播',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: widget.prefs.ttsFloatingOverlay,
+                onChanged: _toggleFloatingOverlay,
+                secondary: const Icon(Icons.picture_in_picture_alt_rounded),
+                title: const Text(
+                  '后台听书悬浮窗',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _hasOverlayPerm
+                      ? '切去其他软件时显示可拖动听书气泡，点击可暂停、切段或一键回到正文'
+                      : '切去其他软件时显示可拖动听书气泡（当前未授悬浮窗权限）',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              const Divider(height: 18),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.notifications_active_outlined),
+                title: const Text(
+                  '通知栏播控权限',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  '用于在锁屏与下拉通知栏展示正在听的书名和暂停/切段按钮',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                trailing: badge(_hasNotifPerm, '已授权', '去开启'),
+                onTap: _hasNotifPerm
+                    ? null
+                    : () async {
+                        await NativeBridge.requestNotificationPermission();
+                        await _refreshBackgroundPermissions();
+                      },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.layers_outlined),
+                title: const Text(
+                  '悬浮窗权限（显示在其他应用上层）',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  '开启桌面外听书小气泡前需要允许此项权限',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                trailing: badge(_hasOverlayPerm, '已授权', '去授权'),
+                onTap: () async {
+                  _pendingEnableOverlay = !_hasOverlayPerm;
+                  await ensureOverlayPermissionWithGuide(context);
+                  await _refreshBackgroundPermissions();
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.battery_saver_rounded),
+                title: const Text(
+                  '后台省电白名单',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  '国产 ROM 息屏或长时后台容易限制语音，建议设为「无限制」防断播',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                trailing: badge(_ignoringBattery, '已放行', '去设置'),
+                onTap: _ignoringBattery
+                    ? null
+                    : () async {
+                        await NativeBridge.requestIgnoreBatteryOptimizations();
+                        await _refreshBackgroundPermissions();
+                      },
+              ),
+            ],
           ),
         ),
       ),

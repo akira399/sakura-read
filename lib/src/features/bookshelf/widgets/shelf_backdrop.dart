@@ -108,7 +108,8 @@ class _ShelfBackdropState extends State<ShelfBackdrop>
       !_reducedMotion &&
       (widget.ambientAura ||
           (widget.showPetals &&
-              widget.visualStyle != VisualStylePreset.animePop));
+              widget.visualStyle != VisualStylePreset.animePop &&
+              widget.visualStyle != VisualStylePreset.pureMinimal));
 
   void _syncTicker() {
     if (_needsAnimation) {
@@ -163,6 +164,8 @@ class _ShelfBackdropState extends State<ShelfBackdrop>
         isDark ? const Color(0xFF1A1513) : const Color(0xFFF9F2E8),
       VisualStylePreset.animePop =>
         isDark ? const Color(0xFF0F172A) : const Color(0xFFF3F8FF),
+      VisualStylePreset.pureMinimal =>
+        isDark ? const Color(0xFF121212) : const Color(0xFFFFFFFF),
     };
     final palette = coverAuraPaletteFor(
       widget.activeBook,
@@ -186,7 +189,8 @@ class _ShelfBackdropState extends State<ShelfBackdrop>
                     ambientAura: widget.ambientAura,
                     showPetals:
                         widget.showPetals &&
-                        widget.visualStyle != VisualStylePreset.animePop,
+                        widget.visualStyle != VisualStylePreset.animePop &&
+                        widget.visualStyle != VisualStylePreset.pureMinimal,
                     isDark: isDark,
                     palette: palette,
                     hairline: sakura.hairline,

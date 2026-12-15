@@ -7,6 +7,7 @@ import '../../features/book_source/replace_rules_page.dart';
 import '../../features/book_source/source_debugger_page.dart';
 import '../../source/http_client.dart';
 import 'source_health_page.dart';
+import 'source_login_page.dart';
 import '../../source/subscription_link.dart';
 import '../../source/models.dart';
 import '../../source/source_export.dart';
@@ -212,6 +213,18 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
             : Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if ((s.loginUrl ?? '').trim().isNotEmpty)
+                    IconButton(
+                      tooltip: '登录书源',
+                      icon: const Icon(Icons.login_rounded, size: 20),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => SourceLoginPage(source: s),
+                          ),
+                        );
+                      },
+                    ),
                   Switch(
                     value: s.enabled,
                     onChanged: (v) => store.setEnabled(s.bookSourceUrl, v),
@@ -386,6 +399,8 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
               _kv(ctx, '地址', s.bookSourceUrl),
               if ((s.bookSourceGroup ?? '').isNotEmpty)
                 _kv(ctx, '分组', s.bookSourceGroup!),
+              if ((s.loginUrl ?? '').trim().isNotEmpty)
+                _kv(ctx, '登录地址', s.loginUrl!),
               _kv(ctx, '搜索', s.searchUrl ?? '（未配置）'),
               _kv(ctx, '并发率', s.concurrentRate ?? '不限'),
               _kv(ctx, '评论', s.bookSourceComment ?? '（无）'),
@@ -405,6 +420,18 @@ class _SourceManagerPageState extends State<SourceManagerPage> {
                     },
                     icon: const Icon(Icons.public_rounded, size: 18),
                     label: const Text('访问网站'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => SourceLoginPage(source: s),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.login_rounded, size: 18),
+                    label: const Text('登录 / Cookie'),
                   ),
                   OutlinedButton.icon(
                     onPressed: () {

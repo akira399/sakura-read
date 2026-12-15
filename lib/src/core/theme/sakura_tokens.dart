@@ -7,9 +7,10 @@ abstract final class SakuraAccents {
   static const Color sky = Color(0xFF4A9BE8); // 晴空
   static const Color bamboo = Color(0xFF46A884); // 若竹
   static const Color apricot = Color(0xFFE58E49); // 暖杏
+  static const Color ink = Color(0xFF2F3A4A); // 墨韵
 
-  static const List<Color> all = [sakura, wisteria, sky, bamboo, apricot];
-  static const List<String> names = ['樱绯', '紫藤', '晴空', '若竹', '暖杏'];
+  static const List<Color> all = [sakura, wisteria, sky, bamboo, apricot, ink];
+  static const List<String> names = ['樱绯', '紫藤', '晴空', '若竹', '暖杏', '墨韵'];
 }
 
 /// Sakura Read 2.0 语义化色彩 Token。
@@ -60,6 +61,34 @@ class SakuraColors extends ThemeExtension<SakuraColors> {
     inkPrimary: const Color(0xFFF3EDF4),
     inkSecondary: const Color(0xFF9E90A6),
     glassFill: const Color(0xCC181421),
+    glassBorder: const Color(0x18FFFFFF),
+    accentSoft: accent.withValues(alpha: 0.18),
+    coverShadow: const Color(0x66000000),
+  );
+
+  /// 纯白极简日间色板（零粉色调，高对比中性灰白）。
+  factory SakuraColors.pureLight(Color accent) => SakuraColors(
+    canvas: const Color(0xFFFFFFFF),
+    card: const Color(0xFFFFFFFF),
+    surfaceSubtle: const Color(0xFFF5F6F8),
+    hairline: const Color(0xFFE5E7EB),
+    inkPrimary: const Color(0xFF18181B),
+    inkSecondary: const Color(0xFF6B7280),
+    glassFill: const Color(0xEBFFFFFF),
+    glassBorder: const Color(0x14000000),
+    accentSoft: accent.withValues(alpha: 0.10),
+    coverShadow: const Color(0x14000000),
+  );
+
+  /// 纯白极简夜间色板（纯粹深炭黑，无紫红偏色）。
+  factory SakuraColors.pureDark(Color accent) => SakuraColors(
+    canvas: const Color(0xFF121212),
+    card: const Color(0xFF1B1B1D),
+    surfaceSubtle: const Color(0xFF242427),
+    hairline: const Color(0xFF2E2E32),
+    inkPrimary: const Color(0xFFF4F4F5),
+    inkSecondary: const Color(0xFFA1A1AA),
+    glassFill: const Color(0xDD18181B),
     glassBorder: const Color(0x18FFFFFF),
     accentSoft: accent.withValues(alpha: 0.18),
     coverShadow: const Color(0x66000000),

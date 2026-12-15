@@ -2,17 +2,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme/sakura_tokens.dart';
+import '../core/theme/visual_style_preset.dart';
 
 /// 二次元风格主题：2.0 日式轻编辑美学（Editorial Anime Minimalism）。
 class SakuraTheme {
   static const Color sakura = SakuraAccents.sakura;
   static const Color lavender = SakuraAccents.wisteria;
 
-  static ThemeData build(Color accent, Brightness brightness) {
+  static ThemeData build(
+    Color accent,
+    Brightness brightness, {
+    VisualStylePreset visualStyle = VisualStylePreset.sakuraAtelier,
+  }) {
     final isDark = brightness == Brightness.dark;
-    final tokens = isDark
-        ? SakuraColors.dark(accent)
-        : SakuraColors.light(accent);
+    final isPure = visualStyle == VisualStylePreset.pureMinimal;
+    final tokens = isPure
+        ? (isDark
+              ? SakuraColors.pureDark(accent)
+              : SakuraColors.pureLight(accent))
+        : (isDark ? SakuraColors.dark(accent) : SakuraColors.light(accent));
     final scheme = ColorScheme.fromSeed(
       seedColor: accent,
       brightness: brightness,
@@ -25,7 +33,7 @@ class SakuraTheme {
         surfaceContainerLowest: tokens.canvas,
         surfaceContainerLow: tokens.surfaceSubtle,
         primary: accent,
-        secondary: lavender,
+        secondary: isPure ? accent : lavender,
         outlineVariant: tokens.hairline,
         onSurface: tokens.inkPrimary,
         onSurfaceVariant: tokens.inkSecondary,
@@ -155,6 +163,21 @@ class SakuraTheme {
   /// 效果是「状态栏与头部浑然一体」（用户偏好这种透明观感）。
   static LinearGradient headerGradient(BuildContext context, {Color? accent}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final canvas = Theme.of(context).extension<SakuraColors>()?.canvas;
+    if (canvas == const Color(0xFFFFFFFF)) {
+      return const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFFFFFFFF), Color(0xFFF8F9FA)],
+      );
+    }
+    if (canvas == const Color(0xFF121212)) {
+      return const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF1A1A1C), Color(0xFF121212)],
+      );
+    }
     final a = accent ?? Theme.of(context).colorScheme.primary;
     if (isDark) {
       return LinearGradient(

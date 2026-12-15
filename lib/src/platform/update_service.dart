@@ -178,6 +178,7 @@ class UpdateService {
     final path = Uri.parse(AppInfo.repo).path;
     return [
       'https://gh-proxy.com/https://api.github.com/repos$path/releases/latest',
+      'https://ghfast.top/https://api.github.com/repos$path/releases/latest',
       'https://hk.gh-proxy.org/https://api.github.com/repos$path/releases/latest',
       'https://gh-proxy.org/https://api.github.com/repos$path/releases/latest',
       'https://api.github.com/repos$path/releases/latest',
@@ -311,6 +312,7 @@ class UpdateService {
             headers: const {
               'Accept': 'application/json',
               'User-Agent': 'SakuraRead',
+              'Cache-Control': 'no-cache',
             },
           )
           .timeout(_checkTimeout);

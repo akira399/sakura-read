@@ -56,6 +56,7 @@ class MainActivity : FlutterActivity() {
     private var pendingOpenPath: String? = null
     private var launchBackdropCleared = false
     private var preferHighRefresh = true
+    private var isAudioDucked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,6 +65,16 @@ class MainActivity : FlutterActivity() {
             splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
         }
         pendingOpenPath = resolveOpenIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        TtsPlaybackService.setAppForeground(applicationContext, true)
+    }
+
+    override fun onStop() {
+        TtsPlaybackService.setAppForeground(applicationContext, false)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -97,6 +108,14 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         // 热启动：App 已在运行，用户又用「打开方式」选了一个文件 → 直接推送
+        if (intent.getBooleanExtra(TtsPlaybackService.EXTRA_OPEN_TTS_READER, false)) {
+            runOnUiThread {
+                try {
+                    ttsChannel?.invokeMethod("ttsOpenReader", null)
+                } catch (_: Exception) {
+                }
+            }
+        }
         val path = resolveOpenIntent(intent)
         if (path != null) {
             pendingOpenPath = path
@@ -126,6 +145,28 @@ class MainActivity : FlutterActivity() {
                 }
             }
         ttsChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        TtsPlaybackService.commandDispatcher = { cmd ->
+            if (cmd == "open_reader") {
+                runOnUiThread {
+                    try {
+                        ttsChannel?.invokeMethod("ttsOpenReader", null)
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                dispatchTtsMediaCommand(cmd)
+            }
+        }
+        TtsPlaybackService.duckCallback = { ducked ->
+            runOnUiThread {
+                isAudioDucked = ducked
+                val vol = if (ducked) 0.25f else 1.0f
+                try {
+                    offlinePlayer?.setVolume(vol, vol)
+                } catch (_: Exception) {
+                }
+            }
+        }
         // 内置本地小模型（离线 AI）通道，与 TTS 一样挂在这个 Activity 上
         localLlm = LocalLlmEngine(this, flutterEngine.dartExecutor.binaryMessenger)
         // 音量键事件通道：原生 onKeyDown 通过它把翻页动作送回 Dart
@@ -316,6 +357,42 @@ class MainActivity : FlutterActivity() {
                 "ttsIsSpeaking" -> result.success(tts?.isSpeaking == true)
                 "ttsShutdown" -> {
                     shutdownTts()
+                    result.success(null)
+                }
+                "ttsUpdateMediaNotification" -> {
+                    val state = call.argument<String>("state") ?: "stopped"
+                    val title = call.argument<String>("title") ?: "樱读听书"
+                    val subtitle = call.argument<String>("subtitle") ?: ""
+                    val progress = call.argument<String>("progress") ?: ""
+                    val overlayEnabled = call.argument<Boolean>("overlayEnabled") ?: false
+                    TtsPlaybackService.syncState(
+                        applicationContext,
+                        state = state,
+                        title = title,
+                        subtitle = subtitle,
+                        progress = progress,
+                        overlayEnabled = overlayEnabled,
+                    )
+                    result.success(null)
+                }
+                "ttsSetFloatingOverlay" -> {
+                    val enabled = call.arguments as? Boolean ?: false
+                    TtsPlaybackService.setOverlayEnabled(applicationContext, enabled)
+                    result.success(null)
+                }
+                "canDrawOverlays" -> result.success(Settings.canDrawOverlays(this))
+                "requestOverlayPermission" -> {
+                    requestOverlayPermission()
+                    result.success(null)
+                }
+                "hasNotificationPermission" -> result.success(hasNotificationPermission())
+                "requestNotificationPermission" -> {
+                    requestNotificationPermission()
+                    result.success(null)
+                }
+                "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
+                "requestIgnoreBatteryOptimizations" -> {
+                    requestIgnoreBatteryOptimizations()
                     result.success(null)
                 }
                 // ---------- 内置离线语音（Dart 侧合成，这里只负责播放） ----------
@@ -542,6 +619,15 @@ class MainActivity : FlutterActivity() {
                     val engineObj = tts
                     if (engineObj != null) {
                         applyChineseLocale(engineObj)
+                        try {
+                            engineObj.setAudioAttributes(
+                                android.media.AudioAttributes.Builder()
+                                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build(),
+                            )
+                        } catch (_: Throwable) {
+                        }
                         engineObj.setOnUtteranceProgressListener(progressListener)
                         ttsReady = true
                         currentEngine = engine
@@ -553,9 +639,9 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread { result.success(ttsReady) }
             }
             tts = if (!engine.isNullOrEmpty()) {
-                TextToSpeech(this, listener, engine)
+                TextToSpeech(applicationContext, listener, engine)
             } else {
-                TextToSpeech(this, listener)
+                TextToSpeech(applicationContext, listener)
             }
         } catch (e: Exception) {
             ttsReady = false
@@ -656,6 +742,12 @@ class MainActivity : FlutterActivity() {
         stopOfflinePlayer()
         return try {
             val player = android.media.MediaPlayer()
+            player.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
             player.setDataSource(path)
             player.setOnCompletionListener {
                 notifyTts("done", utteranceId)
@@ -668,6 +760,8 @@ class MainActivity : FlutterActivity() {
             }
             player.prepare()
             applyOfflinePitch(player)
+            val vol = if (isAudioDucked) 0.25f else 1.0f
+            player.setVolume(vol, vol)
             player.start()
             offlinePlayer = player
             notifyTts("start", utteranceId)
@@ -718,6 +812,70 @@ class MainActivity : FlutterActivity() {
         ttsInitRequested = false
         currentEngine = null
         stopOfflinePlayer()
+        TtsPlaybackService.syncState(
+            applicationContext,
+            state = "stopped",
+            title = "",
+            subtitle = "",
+            progress = "",
+            overlayEnabled = false,
+        )
+    }
+
+    // ==================== 后台听书权限与媒体指令分发 ====================
+
+    private fun dispatchTtsMediaCommand(cmd: String) {
+        runOnUiThread {
+            try {
+                ttsChannel?.invokeMethod("ttsMediaCommand", cmd)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun requestOverlayPermission() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || hasNotificationPermission()) return
+        try {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1002)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /** 用系统浏览器打开链接（失败时返回 false，由 Dart 侧提示）。 */
@@ -874,7 +1032,9 @@ class MainActivity : FlutterActivity() {
         // 本地模型占着几百 MB native 内存，Activity 退出时务必释放
         localLlm?.dispose()
         localLlm = null
-        shutdownTts()
+        if (!TtsPlaybackService.isPlaybackActive) {
+            shutdownTts()
+        }
         super.onDestroy()
     }
 

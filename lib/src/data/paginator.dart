@@ -346,12 +346,25 @@ class PaginatorSession {
     final natH = natural.height > 0 ? natural.height : 320.0;
     final aspect = natW / natH;
 
-    final maxTargetW = natW < 180
-        ? min(size.width, max(natW * 1.8, 180.0))
-        : size.width;
-    final maxTargetH = standalone
-        ? max(48.0, size.height - 12.0)
-        : max(48.0, size.height * 0.62);
+    final maxSide = max(natW, natH);
+    final isSmallGlyph =
+        maxSide <= 120 || (maxSide <= 280 && aspect >= 0.68 && aspect <= 1.45);
+    final double maxTargetW;
+    final double maxTargetH;
+    if (isSmallGlyph) {
+      final glyphMax = natW <= 120
+          ? max(natW * 0.65, 28.0).clamp(24.0, 46.0)
+          : 44.0;
+      maxTargetW = min(size.width, glyphMax);
+      maxTargetH = maxTargetW;
+    } else {
+      maxTargetW = natW < 180
+          ? min(size.width, max(natW * 1.8, 180.0))
+          : size.width;
+      maxTargetH = standalone
+          ? max(48.0, size.height - 12.0)
+          : max(48.0, size.height * 0.62);
+    }
 
     var w = maxTargetW;
     var h = w / aspect;

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html_parser;
 import 'package:xml/xml.dart';
 
 import 'txt_parser.dart';
@@ -510,49 +512,80 @@ class EbookParser {
 
   // ---------- HTML & 纯文本工具 ----------
 
+  static const Set<String> _htmlBlockTags = {
+    'p',
+    'div',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'li',
+    'ul',
+    'ol',
+    'tr',
+    'table',
+    'blockquote',
+    'section',
+    'article',
+    'header',
+    'footer',
+    'pre',
+    'dt',
+    'dd',
+    'figure',
+    'figcaption',
+    'hr',
+    'mbp:pagebreak',
+  };
+
   static String _htmlToText(String html) {
-    var s = html
-        .replaceAll(
-          RegExp(r'<head[^>]*>.*?</head>', caseSensitive: false, dotAll: true),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'<script[^>]*>.*?</script>',
-            caseSensitive: false,
-            dotAll: true,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'<style[^>]*>.*?</style>',
-            caseSensitive: false,
-            dotAll: true,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'<mbp:pagebreak\s*/?>', caseSensitive: false),
-          '\n\n',
-        )
-        .replaceAll(RegExp(r'<(?:br|hr)\s*/?>', caseSensitive: false), '\n')
-        .replaceAll(
-          RegExp(
-            r'</(?:p|div|h[1-6]|li|tr|blockquote|section)>',
-            caseSensitive: false,
-          ),
-          '\n',
-        )
-        .replaceAll(RegExp(r'<h[1-6][^>]*>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'<[^>]+>'), '');
-    s = _decodeHtmlEntities(s);
-    final lines = s
-        .replaceAll('\r\n', '\n')
-        .replaceAll('\r', '\n')
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty);
+    final normalized = html.replaceAll(
+      RegExp(r'<mbp:pagebreak\s*/?>', caseSensitive: false),
+      '<br>',
+    );
+    final doc = html_parser.parse(normalized);
+    final lines = <String>[];
+    final buf = StringBuffer();
+
+    void flush() {
+      final line = buf
+          .toString()
+          .replaceAll('\u00A0', ' ')
+          .replaceAll(RegExp(r'[ \t\r\n]+'), ' ')
+          .trim();
+      buf.clear();
+      if (line.isNotEmpty) lines.add(line);
+    }
+
+    void walk(dom.Node node) {
+      if (node is dom.Text) {
+        buf.write(node.text);
+        return;
+      }
+      if (node is dom.Element) {
+        final name = node.localName?.toLowerCase() ?? '';
+        if (name == 'head' || name == 'script' || name == 'style') return;
+        if (name == 'br' || name == 'hr') {
+          flush();
+          return;
+        }
+        final isBlock = _htmlBlockTags.contains(name);
+        if (isBlock) flush();
+        for (final child in node.nodes) {
+          walk(child);
+        }
+        if (isBlock) flush();
+        return;
+      }
+      for (final child in node.nodes) {
+        walk(child);
+      }
+    }
+
+    walk(doc);
+    flush();
     return lines.join('\n');
   }
 

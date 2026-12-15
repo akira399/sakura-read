@@ -34,6 +34,7 @@ class SakuraDatabase {
         version: 1,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
+          await db.execute('PRAGMA busy_timeout = 5000');
           if (dbPath != ':memory:') {
             try {
               await db.rawQuery('PRAGMA journal_mode = WAL');
@@ -162,7 +163,65 @@ class SakuraDatabase {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  /// 读取全部书籍及对应章节目录（按章节 idx 升序）。
+  /// 启动快速读取书籍摘要（含章节计数，但不一次性把整张 `chapters` 表塞爆 CursorWindow）。
+  Future<List<Book>> loadBookSummaries() async {
+    final bookRows = await _db.query(
+      'books',
+      orderBy: 'pinned DESC, last_read_at DESC, added_at DESC',
+    );
+    if (bookRows.isEmpty) return [];
+
+    final countRows = await _db.rawQuery(
+      'SELECT book_id, COUNT(*) AS cnt FROM chapters GROUP BY book_id',
+    );
+    final counts = <String, int>{
+      for (final r in countRows)
+        if (r['book_id'] is String)
+          r['book_id'] as String: (r['cnt'] as num?)?.toInt() ?? 0,
+    };
+
+    return [
+      for (final row in bookRows)
+        _bookFromRow(
+          row,
+          chapters: <ChapterRef>[],
+          storedChapterCount: counts[row['id'] as String] ?? 0,
+        ),
+    ];
+  }
+
+  /// 分批读取单本书的完整章节目录，避免万章网文触发 SQLite CursorWindow 溢出。
+  Future<List<ChapterRef>> loadChaptersForBook(String bookId) async {
+    const pageSize = 4000;
+    var offset = 0;
+    final chapters = <ChapterRef>[];
+    while (true) {
+      final rows = await _db.query(
+        'chapters',
+        where: 'book_id = ?',
+        whereArgs: [bookId],
+        orderBy: 'idx ASC',
+        limit: pageSize,
+        offset: offset,
+      );
+      for (final row in rows) {
+        chapters.add(
+          ChapterRef(
+            title: row['title'] as String? ?? '',
+            start: row['start_offset'] as int?,
+            end: row['end_offset'] as int?,
+            href: row['href'] as String?,
+            charCount: row['char_count'] as int? ?? 0,
+          ),
+        );
+      }
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+    return chapters;
+  }
+
+  /// 读取全部书籍及对应章节目录（按章节 idx 升序，内部自动分批查询）。
   Future<List<Book>> loadAllBooks() async {
     final bookRows = await _db.query(
       'books',
@@ -170,48 +229,65 @@ class SakuraDatabase {
     );
     if (bookRows.isEmpty) return [];
 
-    final chapterRows = await _db.query(
-      'chapters',
-      orderBy: 'book_id ASC, idx ASC',
-    );
+    const pageSize = 4000;
+    var offset = 0;
     final chaptersByBook = <String, List<ChapterRef>>{};
-    for (final row in chapterRows) {
-      final bookId = row['book_id'] as String;
-      (chaptersByBook[bookId] ??= []).add(
-        ChapterRef(
-          title: row['title'] as String? ?? '',
-          start: row['start_offset'] as int?,
-          end: row['end_offset'] as int?,
-          href: row['href'] as String?,
-          charCount: row['char_count'] as int? ?? 0,
-        ),
+    while (true) {
+      final chapterRows = await _db.query(
+        'chapters',
+        orderBy: 'book_id ASC, idx ASC',
+        limit: pageSize,
+        offset: offset,
       );
+      for (final row in chapterRows) {
+        final bookId = row['book_id'] as String;
+        (chaptersByBook[bookId] ??= []).add(
+          ChapterRef(
+            title: row['title'] as String? ?? '',
+            start: row['start_offset'] as int?,
+            end: row['end_offset'] as int?,
+            href: row['href'] as String?,
+            charCount: row['char_count'] as int? ?? 0,
+          ),
+        );
+      }
+      if (chapterRows.length < pageSize) break;
+      offset += pageSize;
     }
 
     return [
       for (final row in bookRows)
-        Book(
-          id: row['id'] as String,
-          title: row['title'] as String? ?? '未命名',
-          author: row['author'] as String? ?? '',
-          format: _parseFormat(row['format'] as String?),
-          path: row['path'] as String? ?? '',
-          sourceUrl: row['source_url'] as String?,
-          coverPath: row['cover_path'] as String?,
-          generatedCover: (row['generated_cover'] as int? ?? 1) != 0,
-          intro: row['intro'] as String? ?? '',
-          chapters: chaptersByBook[row['id'] as String] ?? [],
-          totalChars: row['total_chars'] as int? ?? 0,
-          chapterIndex: row['chapter_index'] as int? ?? 0,
-          charOffset: row['char_offset'] as int? ?? 0,
-          addedAt: row['added_at'] as int?,
-          lastReadAt: row['last_read_at'] as int? ?? 0,
-          finished: (row['finished'] as int? ?? 0) != 0,
-          group: row['book_group'] as String? ?? '',
-          pinned: (row['pinned'] as int? ?? 0) != 0,
-        ),
+        _bookFromRow(row, chapters: chaptersByBook[row['id'] as String] ?? []),
     ];
   }
+
+  Book _bookFromRow(
+    Map<String, Object?> row, {
+    required List<ChapterRef> chapters,
+    int storedChapterCount = 0,
+  }) => Book(
+    id: row['id'] as String,
+    title: row['title'] as String? ?? '未命名',
+    author: row['author'] as String? ?? '',
+    format: _parseFormat(row['format'] as String?),
+    path: row['path'] as String? ?? '',
+    sourceUrl: row['source_url'] as String?,
+    coverPath: row['cover_path'] as String?,
+    generatedCover: (row['generated_cover'] as int? ?? 1) != 0,
+    intro: row['intro'] as String? ?? '',
+    chapters: chapters,
+    storedChapterCount: chapters.isNotEmpty
+        ? chapters.length
+        : storedChapterCount,
+    totalChars: row['total_chars'] as int? ?? 0,
+    chapterIndex: row['chapter_index'] as int? ?? 0,
+    charOffset: row['char_offset'] as int? ?? 0,
+    addedAt: row['added_at'] as int?,
+    lastReadAt: row['last_read_at'] as int? ?? 0,
+    finished: (row['finished'] as int? ?? 0) != 0,
+    group: row['book_group'] as String? ?? '',
+    pinned: (row['pinned'] as int? ?? 0) != 0,
+  );
 
   /// 插入或更新书籍；使用 ON CONFLICT DO UPDATE 避免触发 ON DELETE CASCADE 误删章节。
   Future<void> upsertBook(Book book, {bool replaceChapters = true}) async {
@@ -265,7 +341,7 @@ class SakuraDatabase {
         ],
       );
 
-      if (replaceChapters) {
+      if (replaceChapters && book.chapters.isNotEmpty) {
         await txn.delete(
           'chapters',
           where: 'book_id = ?',

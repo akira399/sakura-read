@@ -2,6 +2,8 @@
 //
 // 流程：并发向启用的书源发出搜索，每个源返回后立刻按相关性插入候选列表，
 // 用户不必等所有慢源/死源超时；选择后校验目录再切换（可保留原封面与简介）。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/book_store.dart';
@@ -81,6 +83,8 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
   }
 
   OnlineRepo? _repo;
+  Timer? _uiTimer;
+  bool _dirty = false;
 
   void _rebuildSorted() {
     _allCandidates.sort((a, b) {
@@ -95,6 +99,17 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
     _candidates = List.unmodifiable(
       related.isNotEmpty ? related : _allCandidates,
     );
+  }
+
+  void _scheduleUiFlush() {
+    _dirty = true;
+    if (_uiTimer != null) return;
+    _uiTimer = Timer(const Duration(milliseconds: 220), () {
+      _uiTimer = null;
+      if (!mounted || !_dirty) return;
+      _dirty = false;
+      setState(_rebuildSorted);
+    });
   }
 
   Future<void> _search() async {
@@ -114,42 +129,48 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
         _error = null;
       });
 
-      final repo = _repo = OnlineRepo(store: widget.sourceStore);
+      final repo = _repo = OnlineRepo(
+        store: widget.sourceStore,
+        concurrency: 6,
+        perSourceTimeout: const Duration(seconds: 10),
+      );
       await repo.searchAll(
         widget.book.title,
         onSourceDone: (r) {
           if (!mounted) return;
-          setState(() {
-            _doneCount++;
-            if (r.ok) {
-              var added = false;
-              for (final b in r.books) {
-                final url = (b.bookUrl ?? '').trim();
-                if (url.isEmpty) continue;
-                if (!_seen.add('${r.source.bookSourceUrl}|$url')) continue;
-                _allCandidates.add(
-                  _Candidate(
-                    r.source,
-                    b,
-                    bookRelevanceScore(b, widget.book.title),
-                    _orderSeq++,
-                  ),
-                );
-                added = true;
-              }
-              if (added) _rebuildSorted();
+          _doneCount++;
+          if (r.ok) {
+            for (final b in r.books) {
+              final url = (b.bookUrl ?? '').trim();
+              if (url.isEmpty) continue;
+              if (!_seen.add('${r.source.bookSourceUrl}|$url')) continue;
+              _allCandidates.add(
+                _Candidate(
+                  r.source,
+                  b,
+                  bookRelevanceScore(b, widget.book.title),
+                  _orderSeq++,
+                ),
+              );
             }
-          });
+          }
+          _scheduleUiFlush();
         },
       );
+      _uiTimer?.cancel();
+      _uiTimer = null;
       if (!mounted) return;
       setState(() {
+        _rebuildSorted();
         _searching = false;
         if (_candidates.isEmpty) _error = '没有找到可用的换源结果';
       });
     } catch (e) {
+      _uiTimer?.cancel();
+      _uiTimer = null;
       if (!mounted) return;
       setState(() {
+        _rebuildSorted();
         _searching = false;
         if (_candidates.isEmpty) _error = '$e';
       });
@@ -158,6 +179,7 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
 
   @override
   void dispose() {
+    _uiTimer?.cancel();
     _repo?.dispose();
     _service.dispose();
     super.dispose();

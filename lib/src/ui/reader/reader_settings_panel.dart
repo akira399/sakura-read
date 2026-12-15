@@ -185,6 +185,51 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
             ),
           ),
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: widget.prefs.pageTurnContinuation,
+          onChanged: widget.prefs.setPageTurnContinuation,
+          title: const Text('翻页段落接续', style: TextStyle(fontSize: 13.5)),
+          subtitle: Text(
+            '段落跨页断开时，下一页顶部提示上页尾行内容',
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: widget.prefs.preferEpubOriginal,
+          onChanged: widget.prefs.setPreferEpubOriginal,
+          title: const Text('EPUB 默认原书排版', style: TextStyle(fontSize: 13.5)),
+          subtitle: Text(
+            '打开 EPUB 时直接使用原生图文排布与注释弹窗',
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        const _Label('简繁转换'),
+        const SizedBox(height: 6),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'off', label: Text('原文')),
+              ButtonSegment(value: 't2s', label: Text('繁 → 简')),
+              ButtonSegment(value: 's2t', label: Text('简 → 繁')),
+            ],
+            selected: {widget.prefs.chineseConvert},
+            onSelectionChanged: (s) => widget.prefs.setChineseConvert(s.first),
+            showSelectedIcon: false,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          ),
+        ),
       ],
     );
   }

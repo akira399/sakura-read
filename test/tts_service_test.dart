@@ -1,5 +1,9 @@
 // 朗读分段（splitForSpeech）的单元测试。
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sakura_read/src/data/prefs.dart';
+import 'package:sakura_read/src/platform/native_bridge.dart';
 import 'package:sakura_read/src/platform/tts_service.dart';
 
 void main() {
@@ -132,6 +136,70 @@ void main() {
       expect(joined.contains('插图'), isFalse);
       expect(joined.contains('正文一。'), isTrue);
       expect(joined.contains('正文二。'), isTrue);
+    });
+  });
+
+  group('后台听书会话与设置持久化', () {
+    test('AppPrefs 默认值与读写保留后台续播和悬浮窗开关', () async {
+      final tmp = await Directory.systemTemp.createTemp('sakura_tts_prefs_');
+      try {
+        final dirs = AppDirs(files: tmp.path, cache: tmp.path);
+        final prefs = AppPrefs();
+        await prefs.load(dirs: dirs);
+        expect(prefs.ttsContinueOnExitReader, isTrue);
+        expect(prefs.ttsFloatingOverlay, isFalse);
+
+        prefs.setTtsContinueOnExitReader(false);
+        prefs.setTtsFloatingOverlay(true);
+        await prefs.flush();
+
+        final reloaded = AppPrefs();
+        await reloaded.load(dirs: dirs);
+        expect(reloaded.ttsContinueOnExitReader, isFalse);
+        expect(reloaded.ttsFloatingOverlay, isTrue);
+      } finally {
+        await tmp.delete(recursive: true);
+      }
+    });
+
+    test('TtsService 记录会话并在无 ReaderPage 时触发后台自动下一章', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tts = TtsService.instance;
+      await tts.stop();
+      tts.onFinished = null;
+      tts.onBackgroundNextChapter = null;
+
+      const paras = [SpeechParagraph('第一段', 0)];
+      tts.setActiveSession(
+        bookId: 'book-42',
+        chapterIndex: 3,
+        bookTitle: '芙蓉镇',
+        chapterTitle: '第 4 章',
+        paragraphs: paras,
+      );
+      expect(tts.activeBookId, 'book-42');
+      expect(tts.activeChapterIndex, 3);
+      expect(tts.mediaTitle, '芙蓉镇');
+      expect(tts.mediaSubtitle, '第 4 章');
+      expect(tts.activeSpeechParagraphs, paras);
+
+      String? capturedBook;
+      int? capturedChapter;
+      tts.onBackgroundNextChapter = (bookId, nextIndex) async {
+        capturedBook = bookId;
+        capturedChapter = nextIndex;
+        return true;
+      };
+      await tts.handleChapterCompleteForTest();
+      expect(capturedBook, 'book-42');
+      expect(capturedChapter, 4);
+
+      tts.onBackgroundNextChapter = null;
+      await tts.setFloatingOverlayEnabled(true);
+      expect(tts.floatingOverlayEnabled, isTrue);
+      await tts.setFloatingOverlayEnabled(false);
+      await tts.stop();
+      expect(tts.activeBookId, isNull);
     });
   });
 }

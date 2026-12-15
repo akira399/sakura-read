@@ -34,6 +34,15 @@ enum VisualStylePreset {
     shortLabel: '蔚蓝轻漫',
     badge: 'C · 轻漫',
     subtitle: '6° 斜切视觉头图 + 轻小说书腰 + 明快波普动感',
+  ),
+
+  /// Style E：纯白极简书架（零粉色装饰）
+  pureMinimal(
+    code: 'E',
+    label: '纯白极简书架',
+    shortLabel: '纯白极简',
+    badge: 'E · 极简',
+    subtitle: '零粉色装饰 + 纯白高对比画布 + 专注阅读本身',
   );
 
   const VisualStylePreset({
@@ -58,6 +67,7 @@ VisualStylePreset visualStylePresetFrom(String? raw) => switch (raw) {
   'liquidGlass' => VisualStylePreset.liquidGlass,
   'kyotoWashi' => VisualStylePreset.kyotoWashi,
   'animePop' => VisualStylePreset.animePop,
+  'pureMinimal' => VisualStylePreset.pureMinimal,
   'sakuraAtelier' || _ => VisualStylePreset.sakuraAtelier,
 };
 
