@@ -22,7 +22,9 @@ void main() {
       prefs.dispose();
       restored.dispose();
     } finally {
-      await dir.delete(recursive: true);
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
     }
   });
 

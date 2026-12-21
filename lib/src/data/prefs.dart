@@ -782,8 +782,11 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
 
   @override
   void dispose() {
+    final hadPendingSave = _saveTimer?.isActive ?? false;
     _saveTimer?.cancel();
-    unawaited(flush().catchError((Object _) {}));
+    if (hadPendingSave) {
+      unawaited(flush().catchError((Object _) {}));
+    }
     super.dispose();
   }
 

@@ -3,6 +3,9 @@ name: CI
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
   pull_request:
   workflow_dispatch:
 
