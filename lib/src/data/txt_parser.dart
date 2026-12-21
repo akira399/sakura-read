@@ -47,9 +47,9 @@ class TxtParser {
       '。，、；：！？…—""'
       '《》（）()[]{}<>';
 
-  static List<RegExp>? _patterns;
+  static List<RegExp>? _standardPatterns;
 
-  static List<RegExp> get _chapterPatterns => _patterns ??= [
+  static List<RegExp> get _standardChapterPatterns => _standardPatterns ??= [
     // 第1章 / 第一百二十三回 / 第 2 节 …（可带标题）
     RegExp(r'^[ \t　]*第[0-9零一二三四五六七八九十百千万两〇]{1,12}[章回节卷篇集话部][^\n]{0,40}$'),
     // 序章 / 楔子 / 尾声 / 番外 等
@@ -60,9 +60,13 @@ class TxtParser {
     RegExp(
       r'^[ \t　]*(?:Chapter|CHAPTER|chapter|Chap\.?|CHAP\.?)\s*[0-9IVXLCivxlc]{1,8}[^\n]{0,40}$',
     ),
-    // 【第一章 标题】
-    RegExp(r'^[ \t　]*【[^】\n]{1,40}】[ \t　]*$'),
   ];
+
+  /// 【第一章 标题】：仅在全书不存在标准章节标题时作为兜底，
+  /// 避免网文/轻小说里的系统属性面板（如【年龄：18】【力量：A】）被误拆成章节。
+  static final RegExp _bracketChapterPattern = RegExp(
+    r'^[ \t　]*【[^】\n]{1,40}】[ \t　]*$',
+  );
 
   /// 从文件字节解析（支持强制指定编码、自定义正则与 [TxtTocRule] 列表）。
   static TxtParseResult parseBytes(
@@ -115,6 +119,7 @@ class TxtParser {
       }
     }
     final markers = <_Marker>[];
+    final bracketMarkers = <_Marker>[];
 
     final numbered = <(int, _Marker)>[];
     var lineStart = 0;
@@ -128,9 +133,16 @@ class TxtParser {
           trimmed.length <= _maxHeadingLineLength &&
           // 带首行缩进的通常是正文（注意：trim 会把行首缩进吃掉，
           // 所以必须用未 trim 的原始行判断，之前这里有 bug → 目录过松）
-          !_hasBodyIndent(line) &&
-          _looksLikeTitle(trimmed)) {
-        markers.add(_Marker(title: _normalizeTitle(trimmed), start: lineStart));
+          !_hasBodyIndent(line)) {
+        if (_looksLikeStandardTitle(trimmed)) {
+          markers.add(
+            _Marker(title: _normalizeTitle(trimmed), start: lineStart),
+          );
+        } else if (_looksLikeBracketTitle(trimmed)) {
+          bracketMarkers.add(
+            _Marker(title: _normalizeTitle(trimmed), start: lineStart),
+          );
+        }
       }
 
       final numeric = RegExp(r'^(\d{1,6})[、．.，,][ \t　]*(\S.{0,46})$')
@@ -143,6 +155,12 @@ class TxtParser {
       }
       if (lineEnd >= text.length) break;
       lineStart = lineEnd + 1;
+    }
+
+    if (markers.length < 2 && bracketMarkers.length >= 2) {
+      markers
+        ..clear()
+        ..addAll(bracketMarkers);
     }
 
     if (markers.length < 2 && numbered.length >= 2) {
@@ -160,26 +178,35 @@ class TxtParser {
     }
     if (markers.length < 2) {
       // 兜底：部分排版把「　　第一章」也加了段首缩进；仅当未缩进扫描没找到目录时放宽此限制
-      final indentedMarkers = <_Marker>[];
+      final indentedStandard = <_Marker>[];
+      final indentedBracket = <_Marker>[];
       var pos = 0;
       while (pos <= text.length) {
         var end = text.indexOf('\n', pos);
         if (end == -1) end = text.length;
         final trimmed = text.substring(pos, end).trim();
-        if (trimmed.isNotEmpty &&
-            trimmed.length <= _maxHeadingLineLength &&
-            _looksLikeTitle(trimmed)) {
-          indentedMarkers.add(
-            _Marker(title: _normalizeTitle(trimmed), start: pos),
-          );
+        if (trimmed.isNotEmpty && trimmed.length <= _maxHeadingLineLength) {
+          if (_looksLikeStandardTitle(trimmed)) {
+            indentedStandard.add(
+              _Marker(title: _normalizeTitle(trimmed), start: pos),
+            );
+          } else if (_looksLikeBracketTitle(trimmed)) {
+            indentedBracket.add(
+              _Marker(title: _normalizeTitle(trimmed), start: pos),
+            );
+          }
         }
         if (end >= text.length) break;
         pos = end + 1;
       }
-      if (indentedMarkers.length >= 2) {
+      if (indentedStandard.length >= 2) {
         markers
           ..clear()
-          ..addAll(indentedMarkers);
+          ..addAll(indentedStandard);
+      } else if (indentedBracket.length >= 2) {
+        markers
+          ..clear()
+          ..addAll(indentedBracket);
       }
     }
     if (markers.length < 2) {
@@ -202,21 +229,30 @@ class TxtParser {
     return refs;
   }
 
-  static bool _looksLikeTitle(String line) {
-    for (final re in _chapterPatterns) {
+  static bool _looksLikeStandardTitle(String line) {
+    for (final re in _standardChapterPatterns) {
       if (!re.hasMatch(line)) continue;
-      // 排除误匹配：标题里不含句读 / 不以句号收尾（正文被当成标题）。
-      // 用户反馈「目录识别过于松垮」：以句号收尾的整句一律不是标题，
-      // 不管多短（「第三章正文，故事继续往下走。」就是正文）。
-      if (line.endsWith('。') || line.endsWith('.')) return false;
-      if (_sentencePunctCount(line) > 2) return false;
-      if (line.endsWith('！') || line.endsWith('？')) {
-        // 短标题偶尔带问号（「第一章 谁在那里？」），长句基本是正文
-        return line.length <= 16;
-      }
-      return true;
+      return _passesTitleGuard(line);
     }
     return false;
+  }
+
+  static bool _looksLikeBracketTitle(String line) {
+    if (!_bracketChapterPattern.hasMatch(line)) return false;
+    return _passesTitleGuard(line);
+  }
+
+  static bool _passesTitleGuard(String line) {
+    // 排除误匹配：标题里不含句读 / 不以句号收尾（正文被当成标题）。
+    // 用户反馈「目录识别过于松垮」：以句号收尾的整句一律不是标题，
+    // 不管多短（「第三章正文，故事继续往下走。」就是正文）。
+    if (line.endsWith('。') || line.endsWith('.')) return false;
+    if (_sentencePunctCount(line) > 2) return false;
+    if (line.endsWith('！') || line.endsWith('？')) {
+      // 短标题偶尔带问号（「第一章 谁在那里？」），长句基本是正文
+      return line.length <= 16;
+    }
+    return true;
   }
 
   /// 行首是否带「正文缩进」（2 个全角空格 / 4 个半角空格起步）。

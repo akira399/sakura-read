@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../data/txt_parser.dart';
+import '../../platform/native_bridge.dart';
 import 'txt_toc_rule.dart';
 import 'txt_toc_rule_store.dart';
 
@@ -88,6 +92,36 @@ class _TxtTocRulesPageState extends State<TxtTocRulesPage> {
     exampleCtrl.dispose();
   }
 
+  Future<void> _importFromFile() async {
+    try {
+      final path = await NativeBridge.pickBackupFile();
+      if (path == null || path.trim().isEmpty) return;
+      final file = File(path);
+      if (!await file.exists()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('找不到所选文件')));
+        }
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      final text = TxtParser.decodeBytes(bytes).text;
+      final count = await _store.importFromJsonText(text);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(count > 0 ? '已导入 $count 条 TXT 目录规则' : '文件中未找到有效目录规则'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('导入失败：$e')));
+      }
+    }
+  }
+
   Future<void> _importFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim() ?? '';
@@ -114,7 +148,9 @@ class _TxtTocRulesPageState extends State<TxtTocRulesPage> {
         actions: [
           PopupMenuButton<String>(
             onSelected: (v) async {
-              if (v == 'import') {
+              if (v == 'import_file') {
+                await _importFromFile();
+              } else if (v == 'import') {
                 await _importFromClipboard();
               } else if (v == 'export') {
                 await Clipboard.setData(
@@ -130,6 +166,7 @@ class _TxtTocRulesPageState extends State<TxtTocRulesPage> {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'import_file', child: Text('从本地文件导入 JSON')),
               PopupMenuItem(value: 'import', child: Text('从剪贴板导入 JSON')),
               PopupMenuItem(value: 'export', child: Text('导出 JSON 到剪贴板')),
               PopupMenuItem(value: 'reset', child: Text('恢复默认规则')),

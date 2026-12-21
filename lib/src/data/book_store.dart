@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 
 import '../core/database/legacy_migrator.dart';
 import '../core/database/sakura_database.dart';
+import '../features/reader/txt_toc_rule.dart';
+import '../features/reader/txt_toc_rule_store.dart';
 import '../platform/native_bridge.dart';
 import '../source/online_book_service.dart';
 import '../source/source_store.dart';
@@ -617,7 +619,14 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     onProgress?.call('读取 TXT…');
     final bytes = await File(path).readAsBytes();
     onProgress?.call('解析编码与章节…');
-    final map = await compute(_parseTxtIsolate, bytes);
+    await TxtTocRuleStore.shared.load();
+    final enabledRuleMaps = TxtTocRuleStore.shared.enabledRules
+        .map((r) => r.toJson())
+        .toList(growable: false);
+    final map = await compute(_parseTxtIsolate, {
+      'bytes': bytes,
+      'rules': enabledRuleMaps,
+    });
     final rawChapters = map['chapters'] as List;
     final chapters = <ChapterRef>[];
     for (final item in rawChapters) {
@@ -944,8 +953,17 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
 
 // ---------- isolate 入口（避免大文件解析卡 UI） ----------
 
-Map<String, dynamic> _parseTxtIsolate(Uint8List bytes) {
-  final r = TxtParser.parseBytes(bytes);
+Map<String, dynamic> _parseTxtIsolate(Map<String, dynamic> args) {
+  final bytes = args['bytes'] as Uint8List;
+  final rawRules = args['rules'] as List?;
+  final rules = rawRules == null
+      ? null
+      : [
+          for (final item in rawRules)
+            if (item is Map)
+              TxtTocRule.fromJson(Map<String, dynamic>.from(item)),
+        ];
+  final r = TxtParser.parseBytes(bytes, rules: rules);
   return {
     'chapters': r.chapters
         .map((c) => {'title': c.title, 'start': c.start, 'end': c.end})

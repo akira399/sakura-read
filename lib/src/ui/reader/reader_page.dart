@@ -36,6 +36,7 @@ import '../../features/reader/dict_lookup_sheet.dart';
 import '../../features/reader/image_viewer_page.dart';
 import '../../features/reader/reader_chrome.dart';
 import '../../features/reader/simulation_turn.dart';
+import '../../features/reader/txt_toc_rule_store.dart';
 import '../../features/reader/txt_toc_rules_page.dart';
 import '../library_search_page.dart';
 import '../../platform/native_bridge.dart';
@@ -2868,10 +2869,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return;
     }
     final bytes = await file.readAsBytes();
+    await TxtTocRuleStore.shared.load();
     final parsed = TxtParser.parseBytes(
       bytes,
       forceCharset: book.charset,
       customRegex: book.tocRegex,
+      rules: TxtTocRuleStore.shared.enabledRules,
     );
     book.chapters
       ..clear()

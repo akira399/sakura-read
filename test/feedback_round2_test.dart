@@ -16,6 +16,7 @@ import 'package:sakura_read/src/data/models.dart';
 import 'package:sakura_read/src/data/prefs.dart';
 import 'package:sakura_read/src/data/shelf_sort.dart';
 import 'package:sakura_read/src/data/txt_parser.dart';
+import 'package:sakura_read/src/features/reader/txt_toc_rule.dart';
 import 'package:sakura_read/src/platform/native_bridge.dart';
 
 /// 等 prefs 的 300ms 防抖落盘。
@@ -246,6 +247,38 @@ void main() {
       final got = titles(text);
       expect(got, contains('【序】'));
       expect(got, contains('【第一章 归来】'));
+    });
+
+    test('存在标准第X章标题时，【属性面板】不会被误拆成章节（Issue #6）', () {
+      final text = [
+        '第1章 买下一只虚弱猫娘',
+        '主角点开属性面板：',
+        '【洛璃·维尔】',
+        '【年龄：18】',
+        '【性别：女】',
+        '【力量：A】',
+        '【防御：D】',
+        '第2章 小猫娘吞口水',
+        '【任务：购买一个亚人奴隶】',
+        '小猫娘看着烤肉咽了口口水。',
+      ].join('\n');
+
+      final defaultChapters = TxtParser.parseText(text).chapters;
+      expect(defaultChapters.length, 2);
+      expect(defaultChapters.map((c) => c.title).toList(), [
+        '第1章 买下一只虚弱猫娘',
+        '第2章 小猫娘吞口水',
+      ]);
+
+      final ruleChapters = TxtParser.parseText(
+        text,
+        rules: TxtTocRule.defaults,
+      ).chapters;
+      expect(ruleChapters.length, 2);
+      expect(ruleChapters.map((c) => c.title).toList(), [
+        '第1章 买下一只虚弱猫娘',
+        '第2章 小猫娘吞口水',
+      ]);
     });
 
     test('正常 200 章小说全部识别，不多不少', () {
