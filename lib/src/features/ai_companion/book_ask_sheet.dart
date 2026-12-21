@@ -842,12 +842,13 @@ class _BookAskSheetState extends State<BookAskSheet> {
             ),
             const SizedBox(height: 14),
             FilledButton.icon(
-              onPressed: () {
-                Navigator.of(context).push(
+              onPressed: () async {
+                await Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => AiSettingsPage(prefs: widget.prefs),
                   ),
                 );
+                if (mounted) setState(() {});
               },
               icon: const Icon(Icons.tune_rounded, size: 18),
               label: const Text('去配置 AI'),

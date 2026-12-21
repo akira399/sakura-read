@@ -55,9 +55,9 @@ void main() {
         petStore: petStore,
       ),
     );
-    // 开屏动画（约 1.5s）+ 权限检查：跑过这些帧后引导宿主才「就绪」。
+    // 开屏动画（约 2.4s）+ 权限检查：跑过这些帧后引导宿主才「就绪」。
     await tester.pump(const Duration(milliseconds: 100));
-    for (var i = 0; i < 100; i++) {
+    for (var i = 0; i < 200; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
 
@@ -131,7 +131,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
-    for (var i = 0; i < 100; i++) {
+    for (var i = 0; i < 200; i++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
 

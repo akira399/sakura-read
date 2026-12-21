@@ -177,9 +177,9 @@ class _WebServicePageState extends State<WebServicePage> {
                           ),
                           IconButton(
                             tooltip: '复制地址',
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onPrimaryContainer,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onPrimaryContainer,
                             icon: const Icon(Icons.copy_rounded, size: 18),
                             onPressed: () {
                               Clipboard.setData(

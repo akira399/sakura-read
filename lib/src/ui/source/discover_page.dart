@@ -316,50 +316,34 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final shortLandscape = SakuraLayout.isShortLandscape(context);
     final bottomClearance =
         MediaQuery.paddingOf(context).bottom + (shortLandscape ? 84 : 104);
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: shortLandscape ? 46 : null,
-        title: const Text('发现'),
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: EmptyState(
+        icon: Icons.explore_outlined,
+        title: '没有可用的发现页书源',
+        subtitle:
+            '共启用 ${s?.total ?? 0} 个书源，其中没有一个能被静态解析\n'
+            '${js > 0 ? '（另有 $js 个书源使用 JS 脚本生成分类，暂不支持）\n' : ''}'
+            '\n'
+            '发现页需要书源里的 exploreUrl 是「行格式」或「JSON 数组」：\n'
+            '· 行格式：玄幻::https://站点/list/{{page}}.html\n'
+            '· JSON：[{"title":"玄幻","url":"https://..."}]\n'
+            '\n'
+            '可贴入小说网站链接用 AI 一键生成，或在「书源管理」导入规则',
+        bottomClearance: bottomClearance,
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: TextButton.icon(
-              onPressed: _openAiSourceStudio,
-              icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-              label: const Text('AI 写源'),
-            ),
+          FilledButton.icon(
+            onPressed: _openAiSourceStudio,
+            icon: const Icon(Icons.auto_awesome_rounded),
+            label: const Text('AI 一键写源'),
+          ),
+          OutlinedButton.icon(
+            onPressed: () => _reloadSources(),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('重新检测'),
           ),
         ],
-      ),
-      body: SafeArea(
-        top: false,
-        bottom: false,
-        child: EmptyState(
-          icon: Icons.explore_outlined,
-          title: '没有可用的发现页书源',
-          subtitle:
-              '共启用 ${s?.total ?? 0} 个书源，其中没有一个能被静态解析\n'
-              '${js > 0 ? '（另有 $js 个书源使用 JS 脚本生成分类，暂不支持）\n' : ''}'
-              '\n'
-              '发现页需要书源里的 exploreUrl 是「行格式」或「JSON 数组」：\n'
-              '· 行格式：玄幻::https://站点/list/{{page}}.html\n'
-              '· JSON：[{"title":"玄幻","url":"https://..."}]\n'
-              '\n'
-              '可贴入小说网站链接用 AI 一键生成，或在「书源管理」导入规则',
-          bottomClearance: bottomClearance,
-          actions: [
-            FilledButton.icon(
-              onPressed: _openAiSourceStudio,
-              icon: const Icon(Icons.auto_awesome_rounded),
-              label: const Text('AI 一键写源'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => _reloadSources(),
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('重新检测'),
-            ),
-          ],
-        ),
       ),
     );
   }

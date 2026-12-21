@@ -15,15 +15,28 @@ import 'package:sakura_read/src/ui/folder_picker_page.dart';
 
 void main() {
   test('扩展名过滤规则：小说 / 书源 / 文件夹三模式互不串味', () {
-    // 小说模式：只有 txt/epub
-    expect(pickerExtensionsFor(PickerMode.files), {'txt', 'epub'});
+    const expectedNovelExtensions = {
+      'txt',
+      'epub',
+      'mobi',
+      'azw',
+      'azw3',
+      'fb2',
+      'md',
+      'markdown',
+      'html',
+      'htm',
+    };
+    // 小说模式：支持的所有本地电子书扩展名，不含 json
+    expect(pickerExtensionsFor(PickerMode.files), expectedNovelExtensions);
     // 书源模式：json（书源标准格式）与 txt（允许用户存成 txt）
     expect(pickerExtensionsFor(PickerMode.sourceFiles), {'json', 'txt'});
     // 文件夹模式：不展示任何文件
     expect(pickerExtensionsFor(PickerMode.folder), isEmpty);
 
     // 常量本身
-    expect(kNovelExtensions, {'txt', 'epub'});
+    expect(kNovelExtensions, expectedNovelExtensions);
+    expect(kNovelExtensions.contains('json'), isFalse);
     expect(kSourceFileExtensions, {'json', 'txt'});
   });
 

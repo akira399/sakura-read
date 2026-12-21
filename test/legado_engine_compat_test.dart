@@ -39,9 +39,7 @@ void main() {
       '6162',
     );
     expect(
-      engine
-          .eval('java.htmlFormat("<p>你好<br/>世界</p>")', context: ctx)
-          .value,
+      engine.eval('java.htmlFormat("<p>你好<br/>世界</p>")', context: ctx).value,
       '你好\n世界',
     );
     expect(
