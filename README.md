@@ -11,7 +11,7 @@
 支持本地 TXT / EPUB 图文精排、兼容「阅读 3.0」书源（内置 QuickJS 脚本引擎）、离线语音朗读、端侧开源小模型伴读与可关闭的桌面宠物小樱。
 
 <p>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v2.5.0-ec5f8f?style=flat-square&logo=github" alt="Release v2.5.0"/></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v2.5.1-ec5f8f?style=flat-square&logo=github" alt="Release v2.5.1"/></a>
   <a href="../../actions/workflows/ci.yml"><img src="https://github.com/akira399/sakura-read/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+"/>
   <img src="https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter" alt="Flutter 3.47+"/>
@@ -114,10 +114,10 @@ AI 助手支持「**云端 API**」与「**手机端侧离线推理**」双模�
 
 | 安装包 | 体积 | `versionCode` | 适用设备 |
 | --- | :---: | :---: | --- |
-| [`app-arm64-v8a-release.apk`](../../releases/download/v2.5.0/app-arm64-v8a-release.apk) | 73.4 MB | `2081` | **绝大多数手机 / 平板首选** |
-| [`app-x86_64-release.apk`](../../releases/download/v2.5.0/app-x86_64-release.apk) | 73.8 MB | `4081` | 桌面 Android 模拟器（MuMu / 雷电等） |
+| [`app-arm64-v8a-release.apk`](../../releases/download/v2.5.1/app-arm64-v8a-release.apk) | 73.3 MB | `2082` | **绝大多数手机 / 平板首选** |
+| [`app-x86_64-release.apk`](../../releases/download/v2.5.1/app-x86_64-release.apk) | 73.7 MB | `4082` | 桌面 Android 模拟器（MuMu / 雷电等） |
 
-> **无缝覆盖升级**：与 `v1.2.x`～`v2.4.0` 使用同一发布签名证书，直接覆盖安装即可保留全部书架、进度、书源、批注与本地模型文件。
+> **无缝覆盖升级**：与 `v1.2.x`～`v2.5.0` 使用同一发布签名证书，直接覆盖安装即可保留全部书架、进度、书源、批注与本地模型文件。
 
 ---
 
