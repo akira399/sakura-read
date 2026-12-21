@@ -246,7 +246,53 @@ void main() {
           reason: '左右边距 must remain on 1 crisp line without wrapping',
         );
 
-        await tester.tap(find.text('更多'));
+        final leftLabel = find.text('左边距');
+        final rightLabel = find.text('右边距');
+        expect(leftLabel, findsOneWidget);
+        expect(rightLabel, findsOneWidget);
+        expect(tester.getRect(leftLabel).height, lessThan(28));
+        expect(tester.getRect(rightLabel).height, lessThan(28));
+
+        // Toggle link state off -> on -> off
+        expect(find.text('独立调节'), findsOneWidget);
+        await tester.tap(find.text('独立调节'));
+        await tester.pump();
+        expect(prefs.readerMarginLinked, isTrue);
+        expect(find.text('左右同步'), findsOneWidget);
+        await tester.tap(find.text('左右同步'));
+        await tester.pump();
+        expect(prefs.readerMarginLinked, isFalse);
+
+        // Verify precision − / + step buttons on 左边距 / 右边距
+        final leftRow = find
+            .ancestor(of: leftLabel, matching: find.byType(Row))
+            .first;
+        final rightRow = find
+            .ancestor(of: rightLabel, matching: find.byType(Row))
+            .first;
+        final initLeft = prefs.readerMarginLeft;
+        final initRight = prefs.readerMarginRight;
+        final leftPlus = find.descendant(of: leftRow, matching: find.text('+'));
+        await tester.ensureVisible(leftPlus);
+        await tester.pumpAndSettle();
+        await tester.tap(leftPlus);
+        await tester.pump();
+        expect(prefs.readerMarginLeft, initLeft + 1);
+        expect(prefs.readerMarginRight, initRight);
+        final rightMinus = find.descendant(
+          of: rightRow,
+          matching: find.text('−'),
+        );
+        await tester.ensureVisible(rightMinus);
+        await tester.pumpAndSettle();
+        await tester.tap(rightMinus);
+        await tester.pump();
+        expect(prefs.readerMarginRight, initRight - 1);
+
+        final moreTab = find.text('更多');
+        await tester.ensureVisible(moreTab);
+        await tester.pumpAndSettle();
+        await tester.tap(moreTab);
         await tester.pump();
         expect(find.text('仿真'), findsOneWidget);
 

@@ -663,13 +663,17 @@ class _TtsSettingsPageState extends State<TtsSettingsPage>
                       ),
                       selected: widget.prefs.ttsVoiceSid == preset.sid,
                       onSelected: (_) {
+                        widget.prefs.setTtsEngine(TtsService.builtinEngineId);
                         widget.prefs.setTtsVoiceSid(preset.sid);
-                        unawaited(
-                          TtsService.instance.setVoicePack(
+                        unawaited(() async {
+                          await TtsService.instance.setPreferredEngine(
+                            TtsService.builtinEngineId,
+                          );
+                          await TtsService.instance.setVoicePack(
                             current.id,
                             preset.sid,
-                          ),
-                        );
+                          );
+                        }());
                         setState(() {});
                       },
                     ),
@@ -845,8 +849,10 @@ class _TtsSettingsPageState extends State<TtsSettingsPage>
   }
 
   Future<void> _selectVoicePack(TtsVoicePack pack) async {
+    widget.prefs.setTtsEngine(TtsService.builtinEngineId);
     widget.prefs.setTtsVoicePack(pack.id);
     widget.prefs.setTtsVoiceSid(pack.defaultSid);
+    await TtsService.instance.setPreferredEngine(TtsService.builtinEngineId);
     await TtsService.instance.setVoicePack(pack.id, pack.defaultSid);
     if (mounted) setState(() {});
   }

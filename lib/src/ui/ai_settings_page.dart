@@ -39,6 +39,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   late bool _useLocal = widget.prefs.aiUseLocalModel;
   bool _showKey = false;
   bool _testing = false;
+  bool _fetchingModels = false;
 
   AiProviderPreset? get _activePreset {
     final current = _baseUrl.text.trim().replaceFirst(RegExp(r'/+$'), '');
@@ -83,6 +84,92 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _fetchModels() async {
+    if (_fetchingModels) return;
+    final base = _baseUrl.text.trim();
+    if (base.isEmpty) {
+      _toast('请先填写接口地址（Base URL）');
+      return;
+    }
+    setState(() => _fetchingModels = true);
+    final service = AiService();
+    try {
+      final models = await service.fetchModels(
+        baseUrl: base,
+        apiKey: _apiKey.text,
+      );
+      if (!mounted) return;
+      final picked = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(ctx).height * 0.6,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Row(
+                    children: [
+                      const Text(
+                        '选择可用模型',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '共 ${models.length} 个',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: models.length,
+                    itemBuilder: (_, i) {
+                      final m = models[i];
+                      final selected = _model.text.trim() == m;
+                      return ListTile(
+                        dense: true,
+                        title: Text(m),
+                        trailing: selected
+                            ? Icon(
+                                Icons.check_rounded,
+                                color: Theme.of(ctx).colorScheme.primary,
+                              )
+                            : null,
+                        onTap: () => Navigator.pop(ctx, m),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (picked != null && mounted) {
+        setState(() => _model.text = picked);
+        _toast('已选择模型：$picked');
+      }
+    } on AiException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('拉取模型失败，请检查网络或 API Key');
+    } finally {
+      service.dispose();
+      if (mounted) setState(() => _fetchingModels = false);
+    }
   }
 
   /// 卡片里换了模型：整页重建，让上面「运行方式」也显示新模型名。
@@ -294,12 +381,40 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  const Text(
-                    '模型名',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Row(
+                    children: [
+                      const Text(
+                        '模型名',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed: _fetchingModels ? null : _fetchModels,
+                        icon: _fetchingModels
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.cloud_download_outlined,
+                                size: 15,
+                              ),
+                        label: Text(
+                          _fetchingModels ? '拉取中…' : '拉取模型',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 6),
                   TextField(

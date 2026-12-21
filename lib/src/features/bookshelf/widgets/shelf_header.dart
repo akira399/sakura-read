@@ -200,15 +200,15 @@ class ShelfHeader extends StatelessWidget {
                           ),
                           child: Text(
                             isLiquid ? '✦ 流光' : (isWashi ? '和紙' : '桜書房'),
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                              color: isLiquid
-                                  ? (isDark
-                                        ? const Color(0xFFF3CF8A)
-                                        : const Color(0xFF9C6D24))
-                                  : accent,
-                            ),
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: isLiquid
+                                      ? (isDark
+                                            ? const Color(0xFFF3CF8A)
+                                            : const Color(0xFF9C6D24))
+                                      : accent,
+                                ),
                           ),
                         ),
                       ],
@@ -536,33 +536,40 @@ class _HeaderIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sakura = context.sakura;
-    final accent = Theme.of(context).colorScheme.primary;
+    final scheme = Theme.of(context).colorScheme;
+    final bg = accentTint
+        ? scheme.secondaryContainer
+        : scheme.surfaceContainerHigh.withValues(alpha: 0.85);
+    final fg = accentTint ? scheme.onSecondaryContainer : scheme.onSurface;
     return Tooltip(
       message: tooltip,
-      child: SakuraPressable(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: accentTint
-                ? sakura.accentSoft
-                : sakura.card.withValues(alpha: 0.80),
-            border: Border.all(
-              color: accentTint
-                  ? accent.withValues(alpha: 0.30)
-                  : sakura.hairline,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
+        child: Center(
+          child: SakuraPressable(
+            borderRadius: BorderRadius.circular(999),
+            onTap: onTap,
+            child: Ink(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: bg,
+                border: Border.all(
+                  color: accentTint
+                      ? scheme.primary.withValues(alpha: 0.28)
+                      : scheme.outlineVariant,
+                ),
+              ),
+              child: Center(
+                child: SakuraIcon(
+                  glyph: glyph,
+                  size: 19,
+                  color: fg,
+                  accent: scheme.primary,
+                ),
+              ),
             ),
-          ),
-          alignment: Alignment.center,
-          child: SakuraIcon(
-            glyph: glyph,
-            size: 18,
-            color: accentTint ? accent : sakura.inkPrimary,
-            accent: accent,
           ),
         ),
       ),

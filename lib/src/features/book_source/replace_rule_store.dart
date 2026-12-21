@@ -94,7 +94,9 @@ class ReplaceRuleStore extends ChangeNotifier {
     final sorted = [...rules]..sort(_compare);
     var out = text;
     for (final rule in sorted) {
-      if (!rule.isEnabled || rule.pattern.isEmpty) continue;
+      if (!rule.isEnabled || rule.pattern.isEmpty || !rule.scopeContent) {
+        continue;
+      }
       if (!rule.matchesScope(bookTitle: bookTitle, sourceUrl: sourceUrl)) {
         continue;
       }
@@ -102,6 +104,40 @@ class ReplaceRuleStore extends ChangeNotifier {
     }
     return out;
   }
+
+  /// 对章节标题应用启用且勾选了 `scopeTitle` 的规则。
+  static String applyTitleRuleList(
+    String title,
+    Iterable<ReplaceRule> rules, {
+    String? bookTitle,
+    String? sourceUrl,
+  }) {
+    if (title.isEmpty) return title;
+    final sorted = [...rules]..sort(_compare);
+    var out = title;
+    for (final rule in sorted) {
+      if (!rule.isEnabled || rule.pattern.isEmpty || !rule.scopeTitle) {
+        continue;
+      }
+      if (!rule.matchesScope(bookTitle: bookTitle, sourceUrl: sourceUrl)) {
+        continue;
+      }
+      out = rule.applyTo(out);
+    }
+    return out;
+  }
+
+  /// 快捷静态入口：对章节标题应用共享净化规则。
+  static String applyTitleRules(
+    String title, {
+    String? bookTitle,
+    String? sourceUrl,
+  }) => applyTitleRuleList(
+    title,
+    shared._rules,
+    bookTitle: bookTitle,
+    sourceUrl: sourceUrl,
+  );
 
   /// 将当前仓库中启用且命中作用域的规则依次应用到正文。
   String apply(String text, {String? bookTitle, String? sourceUrl}) =>
@@ -134,7 +170,8 @@ class ReplaceRuleStore extends ChangeNotifier {
 
   // ---------- 持久化 CRUD ----------
 
-  Future<void> load() async {
+  Future<void> load({bool force = false}) async {
+    if (_loaded && !force) return;
     final db = _db;
     if (db != null) {
       final rows = await db.loadReplaceRules();

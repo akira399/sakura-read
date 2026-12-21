@@ -382,6 +382,46 @@ class ExploreRule {
   });
 }
 
+/// 章评 / 段评规则（ruleReview）。
+class ReviewRule {
+  const ReviewRule({
+    this.reviewUrl,
+    this.avatarRule,
+    this.contentRule,
+    this.authorRule,
+    this.timeRule,
+    this.reviewList,
+  });
+
+  final String? reviewUrl;
+  final String? avatarRule;
+  final String? contentRule;
+  final String? authorRule;
+  final String? timeRule;
+  final String? reviewList;
+
+  factory ReviewRule.fromJson(dynamic json) {
+    final m = json is Map ? json : const {};
+    return ReviewRule(
+      reviewUrl: _s(m['reviewUrl']),
+      avatarRule: _s(m['avatarRule']),
+      contentRule: _s(m['contentRule']),
+      authorRule: _s(m['authorRule']),
+      timeRule: _s(m['timeRule']),
+      reviewList: _s(m['reviewList']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => _compact({
+    'reviewUrl': reviewUrl,
+    'avatarRule': avatarRule,
+    'contentRule': contentRule,
+    'authorRule': authorRule,
+    'timeRule': timeRule,
+    'reviewList': reviewList,
+  });
+}
+
 /// 书源顶层模型。字段顺序与含义对照 Legado 书源 JSON 的公开格式。
 class BookSource {
   BookSource({
@@ -396,6 +436,7 @@ class BookSource {
     this.enabledCookieJar = false,
     this.concurrentRate,
     this.header,
+    this.jsLib,
     this.loginUrl,
     this.loginUi,
     this.loginCheckJs,
@@ -411,6 +452,7 @@ class BookSource {
     this.bookInfoRule,
     this.tocRule,
     this.contentRule,
+    this.reviewRule,
     Map<String, dynamic>? extra,
   }) : extra = extra ?? {};
 
@@ -430,6 +472,9 @@ class BookSource {
   /// 请求头（原样保存；可能是 JSON 字符串）。
   final String? header;
 
+  /// 书源共享 JS 库（Legado 3.0 jsLib）。
+  final String? jsLib;
+
   final String? loginUrl;
   final String? loginUi;
   final String? loginCheckJs;
@@ -445,6 +490,7 @@ class BookSource {
   final BookInfoRule? bookInfoRule;
   final TocRule? tocRule;
   final ContentRule? contentRule;
+  final ReviewRule? reviewRule;
 
   /// 未识别的顶层字段（导出时原样写回，保证向前兼容）。
   final Map<String, dynamic> extra;
@@ -461,6 +507,7 @@ class BookSource {
     'enabledCookieJar',
     'concurrentRate',
     'header',
+    'jsLib',
     'loginUrl',
     'loginUi',
     'loginCheckJs',
@@ -476,6 +523,7 @@ class BookSource {
     'ruleBookInfo',
     'ruleToc',
     'ruleContent',
+    'ruleReview',
     // 内置资产专用元数据：只用于升级清理，不写回用户书源文件
     'legacyBuiltinUrls',
   };
@@ -502,6 +550,7 @@ class BookSource {
       enabledCookieJar: _b(m['enabledCookieJar'], false),
       concurrentRate: _s(m['concurrentRate']),
       header: _s(m['header']),
+      jsLib: _s(m['jsLib']),
       loginUrl: _s(m['loginUrl']),
       loginUi: _s(m['loginUi']),
       loginCheckJs: _s(m['loginCheckJs']),
@@ -525,6 +574,9 @@ class BookSource {
       contentRule: m['ruleContent'] == null
           ? null
           : ContentRule.fromJson(m['ruleContent']),
+      reviewRule: m['ruleReview'] == null
+          ? null
+          : ReviewRule.fromJson(m['ruleReview']),
       extra: unknown,
     );
   }
@@ -542,6 +594,7 @@ class BookSource {
     'enabledCookieJar': enabledCookieJar,
     if (concurrentRate != null) 'concurrentRate': concurrentRate,
     if (header != null) 'header': header,
+    if (jsLib != null) 'jsLib': jsLib,
     if (loginUrl != null) 'loginUrl': loginUrl,
     if (loginUi != null) 'loginUi': loginUi,
     if (loginCheckJs != null) 'loginCheckJs': loginCheckJs,
@@ -557,6 +610,7 @@ class BookSource {
     if (bookInfoRule != null) 'ruleBookInfo': bookInfoRule!.toJson(),
     if (tocRule != null) 'ruleToc': tocRule!.toJson(),
     if (contentRule != null) 'ruleContent': contentRule!.toJson(),
+    if (reviewRule != null) 'ruleReview': reviewRule!.toJson(),
   };
 
   /// 复制并替换部分字段（当前用于启用状态切换）。
@@ -572,6 +626,7 @@ class BookSource {
     enabledCookieJar: enabledCookieJar,
     concurrentRate: concurrentRate,
     header: header,
+    jsLib: jsLib,
     loginUrl: loginUrl,
     loginUi: loginUi,
     loginCheckJs: loginCheckJs,
@@ -587,6 +642,7 @@ class BookSource {
     bookInfoRule: bookInfoRule,
     tocRule: tocRule,
     contentRule: contentRule,
+    reviewRule: reviewRule,
     extra: extra,
   );
 

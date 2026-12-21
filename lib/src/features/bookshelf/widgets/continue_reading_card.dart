@@ -119,6 +119,7 @@ class _ContinueReadingCardState extends State<ContinueReadingCard>
         widget.plankStyle == ShelfPlankStyle.frostedGlass ||
         widget.plankStyle == ShelfPlankStyle.warmWood;
 
+    final isPure = widget.visualStyle == VisualStylePreset.pureMinimal;
     final cardDecoration = isAnime
         ? BoxDecoration(
             color: isDark ? const Color(0xFF1E293B) : Colors.white,
@@ -138,16 +139,20 @@ class _ContinueReadingCardState extends State<ContinueReadingCard>
             ],
           )
         : BoxDecoration(
-            color: isLiquid
+            color: isPure
+                ? Theme.of(context).colorScheme.surfaceContainerLow
+                : isLiquid
                 ? sakura.card.withValues(alpha: isDark ? 0.62 : 0.72)
                 : isWashi
                 ? (isDark
                       ? const Color(0xFF28201C).withValues(alpha: 0.90)
                       : const Color(0xFFFFFBF4).withValues(alpha: 0.92))
                 : sakura.card.withValues(alpha: isDark ? 0.78 : 0.86),
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: isLiquid
+              color: isPure
+                  ? Theme.of(context).colorScheme.outlineVariant
+                  : isLiquid
                   ? sakura.glassBorder
                   : isWashi
                   ? (isDark
@@ -155,13 +160,15 @@ class _ContinueReadingCardState extends State<ContinueReadingCard>
                         : const Color(0xFF88664C).withValues(alpha: 0.22))
                   : sakura.hairline,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: sakura.coverShadow.withValues(alpha: 0.14),
-                blurRadius: 18,
-                offset: const Offset(0, 7),
-              ),
-            ],
+            boxShadow: isPure
+                ? null
+                : [
+                    BoxShadow(
+                      color: sakura.coverShadow.withValues(alpha: 0.12),
+                      blurRadius: 18,
+                      offset: const Offset(0, 7),
+                    ),
+                  ],
           );
 
     return Padding(

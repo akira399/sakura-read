@@ -25,9 +25,11 @@ class ReadingDefaultsPage extends StatelessWidget {
           final hInsets = SakuraLayout.horizontalInsets(context);
 
           final previewCard = Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: prefs.readerMarginH.clamp(12, 32),
-              vertical: 16,
+            padding: EdgeInsets.fromLTRB(
+              prefs.readerMarginLeft.clamp(0, 48),
+              16,
+              prefs.readerMarginRight.clamp(0, 48),
+              16,
             ),
             decoration: BoxDecoration(
               color: bg.color,

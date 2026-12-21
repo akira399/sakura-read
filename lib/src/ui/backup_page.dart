@@ -131,7 +131,20 @@ class _BackupPageState extends State<BackupPage> {
     }
   }
 
-  /// 手动输入 zip 路径后恢复。
+  /// 调起系统文件选择器挑选 .zip / .json 备份文件后恢复。
+  Future<void> _pickAndRestore() async {
+    if (_busy) return;
+    final picked = await NativeBridge.pickBackupFile();
+    if (picked == null || picked.isEmpty) return;
+    final file = File(picked);
+    if (!await file.exists()) {
+      _toast('所选文件无法读取，请重试。', error: true);
+      return;
+    }
+    await _restoreFile(file);
+  }
+
+  /// 手动输入 zip / json 路径后恢复。
   Future<void> _restoreFromPath() async {
     if (_busy) return;
     final path = _pathCtrl.text.trim();
@@ -270,7 +283,7 @@ class _BackupPageState extends State<BackupPage> {
     }
   }
 
-  /// 从云端目录挑最新的一个备份下载下来，确认后恢复。
+  /// 从云端目录列出所有可用备份（支持樱读与阅读 3.0 备份），让用户任选一份恢复。
   Future<void> _pullFromCloud() async {
     if (_busy) return;
     if (_urlCtrl.text.trim().isEmpty) {
@@ -280,28 +293,61 @@ class _BackupPageState extends State<BackupPage> {
     final dir = _effectiveDir();
     setState(() => _pulling = true);
     try {
-      final bytes = await _withDav((dav) async {
+      final zips = await _withDav((dav) async {
         final entries = await dav.list(dir);
-        final zips =
-            entries
-                .where((e) => !e.isDirectory && _isBackupName(e.name))
-                .toList()
-              ..sort(
-                (a, b) => _timeOf(b.modified).compareTo(_timeOf(a.modified)),
-              );
-        if (zips.isEmpty) {
-          throw const WebdavException('云端目录里还没有备份，先「上传备份」吧');
-        }
-        return dav.download(_joinRemote(dir, zips.first.name));
+        return entries
+            .where((e) => !e.isDirectory && _isBackupName(e.name))
+            .toList()
+          ..sort((a, b) => _timeOf(b.modified).compareTo(_timeOf(a.modified)));
       });
+      if (zips.isEmpty) {
+        throw const WebdavException(
+          '云端目录里还没有备份（支持 sakura-backup-*.zip / backup*.zip）',
+        );
+      }
+      if (!mounted) return;
+      final selected = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: Text(
+                '选择要恢复的云端备份',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final z in zips)
+              ListTile(
+                leading: const Icon(Icons.folder_zip_rounded),
+                title: Text(
+                  z.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  z.modified == null
+                      ? '云端备份'
+                      : _formatTime(z.modified!.toLocal()),
+                ),
+                onTap: () => Navigator.of(ctx).pop(z.name),
+              ),
+          ],
+        ),
+      );
+      if (selected == null) return;
+      final bytes = await _withDav(
+        (dav) => dav.download(_joinRemote(dir, selected)),
+      );
       final dirs = await NativeBridge.appDirs();
       final temp = File('${dirs.cache}/sakura-cloud-restore.zip');
       await temp.writeAsBytes(bytes, flush: true);
       final ok = await _confirm(
         title: '从云端恢复？',
-        message:
-            '云端最新的备份会覆盖当前的设置、书架、书签和阅读统计，'
-            '恢复完要重启 App 才生效哦。',
+        message: '将用云端「$selected」恢复书架、书源、规则与设置。',
         okText: '恢复',
       );
       if (!ok) {
@@ -548,15 +594,26 @@ class _BackupPageState extends State<BackupPage> {
             ),
           ),
           const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              onPressed: _busy ? null : _restoreFromPath,
-              icon: _restoring
-                  ? _spinner()
-                  : const Icon(Icons.settings_backup_restore_rounded, size: 18),
-              label: Text(_restoring ? '恢复中…' : '恢复'),
-            ),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              FilledButton.icon(
+                onPressed: _busy ? null : _pickAndRestore,
+                icon: const Icon(Icons.file_open_rounded, size: 18),
+                label: const Text('选择备份文件 (.zip / .json)'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _restoreFromPath,
+                icon: _restoring
+                    ? _spinner()
+                    : const Icon(
+                        Icons.settings_backup_restore_rounded,
+                        size: 18,
+                      ),
+                label: Text(_restoring ? '恢复中…' : '按路径恢复'),
+              ),
+            ],
           ),
         ],
       ),
@@ -945,8 +1002,7 @@ String _joinRemote(String dir, String name) {
   return d.isEmpty ? name : '$d$name';
 }
 
-bool _isBackupName(String name) =>
-    name.startsWith('sakura-backup-') && name.endsWith('.zip');
+bool _isBackupName(String name) => isRecognizedBackupFileName(name);
 
 DateTime _timeOf(DateTime? t) => t ?? DateTime.fromMillisecondsSinceEpoch(0);
 

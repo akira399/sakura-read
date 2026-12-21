@@ -70,6 +70,18 @@ class Book {
     this.finished = false,
     this.group = '',
     this.pinned = false,
+    this.originName = '',
+    this.tocUrl = '',
+    this.latestChapterTitle = '',
+    this.unreadCount = 0,
+    this.bookType = 0,
+    this.tocRegex = '',
+    this.charset = '',
+    this.useReplace = true,
+    this.delSameTitle = false,
+    this.reSegment = false,
+    this.reverseContent = false,
+    this.mangaMode = false,
   }) : chapters = chapters == null ? [] : List<ChapterRef>.from(chapters),
        addedAt = addedAt ?? DateTime.now().millisecondsSinceEpoch,
        lastReadAt = lastReadAt ?? 0;
@@ -119,6 +131,42 @@ class Book {
 
   /// 是否置顶在书架最前。
   bool pinned;
+
+  /// 来源书源名称（Legado `originName`）。
+  String originName;
+
+  /// 独立目录地址（Legado `tocUrl`）。
+  String tocUrl;
+
+  /// 最新章节名（用于书架更新提示）。
+  String latestChapterTitle;
+
+  /// 未读更新章数（书架角标）。
+  int unreadCount;
+
+  /// 书籍类型：0=文本，1=有声，2=漫画/图片。
+  int bookType;
+
+  /// 单书 TXT 目录正则规则（为空则走自动识别/默认规则）。
+  String tocRegex;
+
+  /// 单书手动字符编码（为空则自动探测）。
+  String charset;
+
+  /// 单书是否启用净化替换规则。
+  bool useReplace;
+
+  /// 是否移除正文首行重复章节标题。
+  bool delSameTitle;
+
+  /// 是否对正文进行智能重分段。
+  bool reSegment;
+
+  /// 是否反转正文显示顺序（阅读 3.0 兼容）。
+  bool reverseContent;
+
+  /// 是否强制使用漫画浏览模式。
+  bool mangaMode;
 
   static final Random _rnd = Random();
 
@@ -208,6 +256,18 @@ class Book {
       finished: json['finished'] as bool? ?? false,
       group: json['group'] as String? ?? '',
       pinned: json['pinned'] as bool? ?? false,
+      originName: json['originName'] as String? ?? '',
+      tocUrl: json['tocUrl'] as String? ?? '',
+      latestChapterTitle: json['latestChapterTitle'] as String? ?? '',
+      unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
+      bookType: (json['bookType'] as num?)?.toInt() ?? 0,
+      tocRegex: json['tocRegex'] as String? ?? '',
+      charset: json['charset'] as String? ?? '',
+      useReplace: json['useReplace'] as bool? ?? true,
+      delSameTitle: json['delSameTitle'] as bool? ?? false,
+      reSegment: json['reSegment'] as bool? ?? false,
+      reverseContent: json['reverseContent'] as bool? ?? false,
+      mangaMode: json['mangaMode'] as bool? ?? false,
     );
   }
 
@@ -230,5 +290,17 @@ class Book {
     'finished': finished,
     'group': group,
     'pinned': pinned,
+    'originName': originName,
+    'tocUrl': tocUrl,
+    'latestChapterTitle': latestChapterTitle,
+    'unreadCount': unreadCount,
+    'bookType': bookType,
+    'tocRegex': tocRegex,
+    'charset': charset,
+    'useReplace': useReplace,
+    'delSameTitle': delSameTitle,
+    'reSegment': reSegment,
+    'reverseContent': reverseContent,
+    'mangaMode': mangaMode,
   };
 }

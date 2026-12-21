@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import '../core/theme/sakura_tokens.dart';
 import '../core/theme/visual_style_preset.dart';
 
-/// 二次元风格主题：2.0 日式轻编辑美学（Editorial Anime Minimalism）。
+/// 二次元风格主题：2.0 日式轻编辑美学（Editorial Anime Minimalism），全面遵循 Material Design 3 规范。
 class SakuraTheme {
   static const Color sakura = SakuraAccents.sakura;
   static const Color lavender = SakuraAccents.wisteria;
@@ -21,135 +21,369 @@ class SakuraTheme {
               ? SakuraColors.pureDark(accent)
               : SakuraColors.pureLight(accent))
         : (isDark ? SakuraColors.dark(accent) : SakuraColors.light(accent));
-    final scheme = ColorScheme.fromSeed(
+    final seedScheme = ColorScheme.fromSeed(
       seedColor: accent,
       brightness: brightness,
+      dynamicSchemeVariant: isPure
+          ? DynamicSchemeVariant.monochrome
+          : DynamicSchemeVariant.tonalSpot,
+    );
+
+    // MD3 色彩对比度保护：深色模式使用 tone-80/tone-20 避免深墨色等强调色在暗底失去对比度；
+    // 浅色模式保留品牌主色并自动匹配高对比度 onPrimary。
+    final primary = isDark ? seedScheme.primary : accent;
+    final onPrimary = isDark
+        ? seedScheme.onPrimary
+        : (ThemeData.estimateBrightnessForColor(primary) == Brightness.dark
+              ? Colors.white
+              : const Color(0xFF1C1B1F));
+    final secondary = isDark
+        ? seedScheme.secondary
+        : (isPure ? seedScheme.secondary : lavender);
+    final onSecondary = isDark
+        ? seedScheme.onSecondary
+        : (ThemeData.estimateBrightnessForColor(secondary) == Brightness.dark
+              ? Colors.white
+              : const Color(0xFF1C1B1F));
+
+    // MD3 5 级 Surface Container 色阶（与当前预设色板完全对齐，避免纯白极简渗出粉灰）
+    final surfaceLowest = isDark
+        ? const Color(0xFF0D0D10)
+        : const Color(0xFFFFFFFF);
+    final surfaceLow = isPure
+        ? (isDark ? const Color(0xFF171719) : const Color(0xFFF8F9FA))
+        : tokens.card;
+    final surfaceContainer = tokens.surfaceSubtle;
+    final surfaceHigh = isPure
+        ? (isDark ? const Color(0xFF28282C) : const Color(0xFFECEEF1))
+        : Color.lerp(tokens.surfaceSubtle, tokens.hairline, 0.45)!;
+    final surfaceHighest = isPure
+        ? (isDark ? const Color(0xFF323237) : const Color(0xFFE4E7EC))
+        : tokens.hairline;
+    final outline = Color.lerp(tokens.hairline, tokens.inkSecondary, 0.42)!;
+
+    final colorScheme = seedScheme.copyWith(
+      primary: primary,
+      onPrimary: onPrimary,
+      secondary: secondary,
+      onSecondary: onSecondary,
+      surface: tokens.canvas,
+      surfaceContainerLowest: surfaceLowest,
+      surfaceContainerLow: surfaceLow,
+      surfaceContainer: surfaceContainer,
+      surfaceContainerHigh: surfaceHigh,
+      surfaceContainerHighest: surfaceHighest,
+      outline: outline,
+      outlineVariant: tokens.hairline,
+      onSurface: tokens.inkPrimary,
+      onSurfaceVariant: tokens.inkSecondary,
     );
 
     final base = ThemeData(
       useMaterial3: true,
-      colorScheme: scheme.copyWith(
-        surface: tokens.card,
-        surfaceContainerLowest: tokens.canvas,
-        surfaceContainerLow: tokens.surfaceSubtle,
-        primary: accent,
-        secondary: isPure ? accent : lavender,
-        outlineVariant: tokens.hairline,
-        onSurface: tokens.inkPrimary,
-        onSurfaceVariant: tokens.inkSecondary,
-      ),
+      colorScheme: colorScheme,
       extensions: [tokens],
     );
     final titleColor = tokens.inkPrimary;
-    // 顶栏标题从 textTheme.titleLarge 派生，而不是写一个「裸 TextStyle」：
-    // 裸样式会把主题里的字体族覆盖成 null（回到系统默认），派生写法能保持
-    // 与正文一致的字体设置。
-    final titleStyle = base.textTheme.titleLarge!.copyWith(
-      color: titleColor,
-      fontSize: 20,
-      fontWeight: FontWeight.w800,
-      letterSpacing: .4,
+
+    // MD3 标准 Type Scale（全部从 base.textTheme 派生以保持全局字体族不丢失）
+    final textTheme = base.textTheme.copyWith(
+      headlineSmall: base.textTheme.headlineSmall?.copyWith(
+        color: titleColor,
+        fontSize: 24,
+        fontWeight: FontWeight.w700,
+        height: 1.33,
+      ),
+      titleLarge: base.textTheme.titleLarge?.copyWith(
+        color: titleColor,
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        height: 1.27,
+        letterSpacing: 0.1,
+      ),
+      titleMedium: base.textTheme.titleMedium?.copyWith(
+        color: titleColor,
+        fontSize: 16,
+        fontWeight: FontWeight.w600,
+        height: 1.50,
+        letterSpacing: 0.15,
+      ),
+      titleSmall: base.textTheme.titleSmall?.copyWith(
+        color: titleColor,
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        height: 1.43,
+        letterSpacing: 0.1,
+      ),
+      bodyLarge: base.textTheme.bodyLarge?.copyWith(
+        color: titleColor,
+        fontSize: 16,
+        fontWeight: FontWeight.w400,
+        height: 1.50,
+      ),
+      bodyMedium: base.textTheme.bodyMedium?.copyWith(
+        color: titleColor,
+        fontSize: 14,
+        fontWeight: FontWeight.w400,
+        height: 1.43,
+      ),
+      bodySmall: base.textTheme.bodySmall?.copyWith(
+        color: tokens.inkSecondary,
+        fontSize: 12,
+        fontWeight: FontWeight.w400,
+        height: 1.33,
+      ),
+      labelLarge: base.textTheme.labelLarge?.copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        height: 1.43,
+        letterSpacing: 0.1,
+      ),
+      labelMedium: base.textTheme.labelMedium?.copyWith(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        height: 1.33,
+        letterSpacing: 0.4,
+      ),
+      labelSmall: base.textTheme.labelSmall?.copyWith(
+        fontSize: 11,
+        fontWeight: FontWeight.w500,
+        height: 1.45,
+        letterSpacing: 0.4,
+      ),
     );
 
     return base.copyWith(
-      textTheme: base.textTheme.copyWith(titleLarge: titleStyle),
-      scaffoldBackgroundColor: tokens.canvas,
-      dividerColor: tokens.hairline,
+      textTheme: textTheme,
+      scaffoldBackgroundColor: colorScheme.surface,
+      dividerColor: colorScheme.outlineVariant,
+      dividerTheme: DividerThemeData(
+        color: colorScheme.outlineVariant,
+        thickness: 1,
+        space: 1,
+      ),
+      // MD3 Large shape (16dp) + Tonal surfaceContainerLow
       cardTheme: CardThemeData(
         elevation: 0,
-        color: tokens.card,
+        color: colorScheme.surfaceContainerLow,
         surfaceTintColor: Colors.transparent,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: tokens.hairline, width: 1),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colorScheme.outlineVariant, width: 1),
         ),
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        scrolledUnderElevation: 0,
+        scrolledUnderElevation: 2,
         centerTitle: false,
+        foregroundColor: titleColor,
+        titleTextStyle: textTheme.titleLarge,
         systemOverlayStyle: isDark
             ? SystemUiOverlayStyle.light
             : SystemUiOverlayStyle.dark,
         iconTheme: IconThemeData(color: titleColor),
       ),
+      // MD3 NavigationBar: 72dp 高 + Stadium 胶囊指示器 + labelMedium 12sp
       navigationBarTheme: NavigationBarThemeData(
-        height: 68,
-        backgroundColor: Colors.transparent,
+        height: 72,
+        backgroundColor: colorScheme.surfaceContainer,
         surfaceTintColor: Colors.transparent,
-        indicatorColor: tokens.accentSoft,
+        indicatorShape: const StadiumBorder(),
+        indicatorColor: colorScheme.secondaryContainer,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
-            color: selected ? accent : tokens.inkSecondary,
-            size: 23,
+            color: selected
+                ? colorScheme.onSecondaryContainer
+                : colorScheme.onSurfaceVariant,
+            size: 24,
           );
         }),
-        // 同样从 textTheme 派生：裸 TextStyle 会把字体族覆盖成 null，
-        // 导致底栏文字与正文不是同一套字体（离线渲染时更是直接变成方框）。
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return base.textTheme.labelMedium!.copyWith(
-            fontSize: 11.5,
+          return textTheme.labelMedium!.copyWith(
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? accent : tokens.inkSecondary,
+            color: selected
+                ? colorScheme.onSurface
+                : colorScheme.onSurfaceVariant,
           );
         }),
       ),
+      // MD3 NavigationRail（Medium >=600dp / Expanded >=840dp 自适应侧栏）
+      navigationRailTheme: NavigationRailThemeData(
+        backgroundColor: colorScheme.surface,
+        indicatorShape: const StadiumBorder(),
+        indicatorColor: colorScheme.secondaryContainer,
+        labelType: NavigationRailLabelType.all,
+        selectedIconTheme: IconThemeData(
+          color: colorScheme.onSecondaryContainer,
+          size: 24,
+        ),
+        unselectedIconTheme: IconThemeData(
+          color: colorScheme.onSurfaceVariant,
+          size: 24,
+        ),
+        selectedLabelTextStyle: textTheme.labelMedium!.copyWith(
+          fontWeight: FontWeight.w700,
+          color: colorScheme.onSurface,
+        ),
+        unselectedLabelTextStyle: textTheme.labelMedium!.copyWith(
+          fontWeight: FontWeight.w500,
+          color: colorScheme.onSurfaceVariant,
+        ),
+      ),
+      // MD3 Standard FAB: 16dp 圆角 + primaryContainer Tonal 配色
       floatingActionButtonTheme: FloatingActionButtonThemeData(
-        backgroundColor: accent,
-        foregroundColor: Colors.white,
+        backgroundColor: colorScheme.primaryContainer,
+        foregroundColor: colorScheme.onPrimaryContainer,
         elevation: 3,
         highlightElevation: 6,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       ),
+      // MD3 Chip: 8dp Small 圆角 + secondaryContainer 选中态
       chipTheme: base.chipTheme.copyWith(
-        backgroundColor: tokens.surfaceSubtle,
-        selectedColor: tokens.accentSoft,
-        side: BorderSide(color: tokens.hairline),
-        shape: const StadiumBorder(),
-        labelStyle: base.textTheme.labelMedium?.copyWith(
-          color: tokens.inkPrimary,
-          fontWeight: FontWeight.w600,
+        backgroundColor: colorScheme.surfaceContainerLow,
+        selectedColor: colorScheme.secondaryContainer,
+        side: BorderSide(color: colorScheme.outlineVariant),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        labelStyle: textTheme.labelLarge?.copyWith(
+          color: colorScheme.onSurface,
         ),
+      ),
+      // MD3 Dialog: 28dp Extra Large 圆角 + surfaceContainerHigh
+      dialogTheme: DialogThemeData(
+        backgroundColor: colorScheme.surfaceContainerHigh,
+        surfaceTintColor: Colors.transparent,
+        elevation: 6,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        titleTextStyle: textTheme.headlineSmall,
+        contentTextStyle: textTheme.bodyMedium?.copyWith(
+          color: colorScheme.onSurfaceVariant,
+        ),
+      ),
+      // MD3 BottomSheet: 28dp Extra Large 顶圆角 + 拖动手柄
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: colorScheme.surfaceContainerLow,
+        surfaceTintColor: Colors.transparent,
+        elevation: 2,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        dragHandleColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.4),
+        showDragHandle: true,
+      ),
+      // MD3 TextField: 12dp Medium 圆角 + 2dp primary 聚焦框
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 14,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colorScheme.outline),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colorScheme.outlineVariant),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colorScheme.primary, width: 2),
+        ),
+      ),
+      listTileTheme: ListTileThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        iconColor: colorScheme.onSurfaceVariant,
+        titleTextStyle: textTheme.bodyLarge,
+        subtitleTextStyle: textTheme.bodySmall,
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return colorScheme.onPrimary;
+          }
+          return colorScheme.outline;
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return colorScheme.primary;
+          }
+          return colorScheme.surfaceContainerHighest;
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return Colors.transparent;
+          }
+          return colorScheme.outline;
+        }),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          shape: const StadiumBorder(),
+          selectedBackgroundColor: colorScheme.secondaryContainer,
+          selectedForegroundColor: colorScheme.onSecondaryContainer,
+          side: BorderSide(color: colorScheme.outline),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: colorScheme.surfaceContainer,
+        surfaceTintColor: Colors.transparent,
+        elevation: 3,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      searchBarTheme: SearchBarThemeData(
+        elevation: const WidgetStatePropertyAll(0),
+        backgroundColor: WidgetStatePropertyAll(
+          colorScheme.surfaceContainerHigh,
+        ),
+        shape: const WidgetStatePropertyAll(StadiumBorder()),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           shape: const StadiumBorder(),
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-          textStyle: base.textTheme.labelLarge!.copyWith(
-            fontWeight: FontWeight.w700,
-          ),
+          minimumSize: const Size(64, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          textStyle: textTheme.labelLarge,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           shape: const StadiumBorder(),
-          side: BorderSide(color: tokens.hairline),
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+          minimumSize: const Size(64, 44),
+          side: BorderSide(color: colorScheme.outline),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          textStyle: textTheme.labelLarge,
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          shape: const StadiumBorder(),
+          minimumSize: const Size(48, 44),
+          textStyle: textTheme.labelLarge,
         ),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: colorScheme.inverseSurface,
+        contentTextStyle: textTheme.bodyMedium?.copyWith(
+          color: colorScheme.onInverseSurface,
+        ),
+        actionTextColor: colorScheme.inversePrimary,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       sliderTheme: SliderThemeData(
         trackHeight: 4,
-        activeTrackColor: accent,
-        inactiveTrackColor: tokens.hairline,
-        thumbColor: accent,
-        overlayColor: accent.withValues(alpha: .14),
+        activeTrackColor: colorScheme.primary,
+        inactiveTrackColor: colorScheme.surfaceContainerHighest,
+        thumbColor: colorScheme.primary,
+        overlayColor: colorScheme.primary.withValues(alpha: .14),
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-      ),
-      bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: tokens.card,
-        surfaceTintColor: Colors.transparent,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        showDragHandle: true,
       ),
     );
   }

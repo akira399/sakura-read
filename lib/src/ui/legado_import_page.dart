@@ -6,6 +6,7 @@ import '../data/book_store.dart';
 import '../data/legado_import.dart';
 import '../data/prefs.dart';
 import '../source/source_store.dart';
+import '../platform/native_bridge.dart';
 import 'source/source_manager_page.dart';
 import 'widgets/cute.dart';
 
@@ -107,8 +108,8 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
           ),
           const SizedBox(height: 6),
           Text('① 先在「阅读」里导出书架 JSON 或含 bookshelf.json 的备份 ZIP。', style: body),
-          Text('② 把导出的 JSON 或备份 ZIP 路径填到下面，点「开始导入」。', style: body),
-          Text('③ 本 App 会拿书名去你已导入的书源里重新找书、抓目录，再放进书架，阅读进度也一起带过来。', style: body),
+          Text('② 点下方按钮直接从文件管理器选择，或填入路径后点「开始导入」。', style: body),
+          Text('③ 书源匹配时直接极速绑定地址与进度，未命中时再并发搜书重匹配。', style: body),
           const SizedBox(height: 4),
           Text(
             '正文不会复制过来，导入后需要联网读；个别搜不到的书会列在失败里，不影响其它书。',
@@ -147,17 +148,25 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
               prefixIcon: const Icon(Icons.folder_open_rounded, size: 18),
             ),
           ),
-          const SizedBox(height: 6),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _running ? null : _autoFillBackup,
-              icon: const Icon(Icons.search_rounded, size: 16),
-              label: const Text(
-                '自动查找 Download 里的备份',
-                style: TextStyle(fontSize: 12),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _running ? null : _pickBackupFile,
+                icon: const Icon(Icons.folder_open_rounded, size: 16),
+                label: const Text('从文件管理器选择', style: TextStyle(fontSize: 12)),
               ),
-            ),
+              TextButton.icon(
+                onPressed: _running ? null : _autoFillBackup,
+                icon: const Icon(Icons.search_rounded, size: 16),
+                label: const Text(
+                  '自动查找 Download 里的备份',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
           ),
           if (_sourceEmpty) ...[
             const SizedBox(height: 2),
@@ -339,6 +348,20 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
         Text(label, style: TextStyle(fontSize: 12, color: color)),
       ],
     );
+  }
+
+  Future<void> _pickBackupFile() async {
+    try {
+      final picked = await NativeBridge.pickBackupFile();
+      if (picked == null || picked.isEmpty || !mounted) return;
+      setState(() {
+        _pathCtrl.text = picked;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '打开文件选择器失败：$e');
+    }
   }
 
   /// 常见备份目录。用户手机上的「阅读」备份基本都落在这里。

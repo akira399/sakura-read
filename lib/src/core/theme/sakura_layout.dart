@@ -2,7 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// 横屏 / 宽屏自适应布局辅助工具（响应式断点、安全挖孔边距与居中内容容器）。
+/// Material Design 3 标准窗口尺寸分级（Compact <600 / Medium 600~839 / Expanded >=840）。
+enum WindowSizeClass { compact, medium, expanded }
+
+/// 横屏 / 宽屏自适应布局辅助工具（MD3 响应式断点、安全挖孔边距与居中内容容器）。
 class SakuraLayout {
   const SakuraLayout._();
 
@@ -11,6 +14,21 @@ class SakuraLayout {
 
   /// 设置明细页（单栏卡片列表）的最大宽度。
   static const double detailMaxWidth = 960;
+
+  /// 按 MD3 规范返回当前窗口尺寸分级。
+  static WindowSizeClass windowSizeClass(BuildContext context) =>
+      windowSizeClassForWidth(MediaQuery.sizeOf(context).width);
+
+  /// 按宽度计算 MD3 窗口分级（便于纯单测）。
+  static WindowSizeClass windowSizeClassForWidth(double width) {
+    if (width >= 840) return WindowSizeClass.expanded;
+    if (width >= 600) return WindowSizeClass.medium;
+    return WindowSizeClass.compact;
+  }
+
+  /// MD3 自适应导航：Medium / Expanded（宽度 >= 600dp）切换为左侧 NavigationRail。
+  static bool useNavigationRail(BuildContext context) =>
+      windowSizeClass(context) != WindowSizeClass.compact;
 
   /// 当前是否处于宽屏横向视图（宽大于高且至少 600dp）。
   static bool isLandscape(BuildContext context) {

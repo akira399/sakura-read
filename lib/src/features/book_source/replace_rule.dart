@@ -19,6 +19,11 @@ class ReplaceRule {
     this.replacement = '',
     this.isRegex = true,
     this.scope = '',
+    this.excludeScope = '',
+    this.scopeTitle = false,
+    this.scopeContent = true,
+    this.group = '',
+    this.timeoutMillisecond = 3000,
     this.isEnabled = true,
     this.order = 0,
   });
@@ -29,6 +34,11 @@ class ReplaceRule {
   final String replacement;
   final bool isRegex;
   final String scope;
+  final String excludeScope;
+  final bool scopeTitle;
+  final bool scopeContent;
+  final String group;
+  final int timeoutMillisecond;
   final bool isEnabled;
   final int order;
 
@@ -47,6 +57,11 @@ class ReplaceRule {
     String? replacement,
     bool? isRegex,
     String? scope,
+    String? excludeScope,
+    bool? scopeTitle,
+    bool? scopeContent,
+    String? group,
+    int? timeoutMillisecond,
     bool? isEnabled,
     int? order,
   }) => ReplaceRule(
@@ -56,6 +71,11 @@ class ReplaceRule {
     replacement: replacement ?? this.replacement,
     isRegex: isRegex ?? this.isRegex,
     scope: scope ?? this.scope,
+    excludeScope: excludeScope ?? this.excludeScope,
+    scopeTitle: scopeTitle ?? this.scopeTitle,
+    scopeContent: scopeContent ?? this.scopeContent,
+    group: group ?? this.group,
+    timeoutMillisecond: timeoutMillisecond ?? this.timeoutMillisecond,
     isEnabled: isEnabled ?? this.isEnabled,
     order: order ?? this.order,
   );
@@ -68,6 +88,22 @@ class ReplaceRule {
     final replacement = (json['replacement'] ?? '').toString();
     final isRegex = _parseBool(json['isRegex'] ?? json['is_regex'], true);
     final scope = (json['scope'] ?? '').toString().trim();
+    final excludeScope = (json['excludeScope'] ?? json['exclude_scope'] ?? '')
+        .toString()
+        .trim();
+    final scopeTitle = _parseBool(
+      json['scopeTitle'] ?? json['scope_title'],
+      false,
+    );
+    final scopeContent = _parseBool(
+      json['scopeContent'] ?? json['scope_content'],
+      true,
+    );
+    final group = (json['group'] ?? json['rule_group'] ?? '').toString().trim();
+    final timeoutMs = _parseInt(
+      json['timeoutMillisecond'] ?? json['timeout_ms'],
+      3000,
+    );
     final isEnabled = _parseBool(json['isEnabled'] ?? json['enabled'], true);
     final order = _parseInt(
       json['order'] ?? json['sortOrder'] ?? json['sort_order'],
@@ -80,6 +116,11 @@ class ReplaceRule {
       replacement: replacement,
       isRegex: isRegex,
       scope: scope,
+      excludeScope: excludeScope,
+      scopeTitle: scopeTitle,
+      scopeContent: scopeContent,
+      group: group,
+      timeoutMillisecond: timeoutMs,
       isEnabled: isEnabled,
       order: order,
     );
@@ -93,6 +134,11 @@ class ReplaceRule {
     'replacement': replacement,
     'isRegex': isRegex,
     'scope': scope,
+    'excludeScope': excludeScope,
+    'scopeTitle': scopeTitle,
+    'scopeContent': scopeContent,
+    'group': group,
+    'timeoutMillisecond': timeoutMillisecond,
     'isEnabled': isEnabled,
     'order': order,
   };
@@ -106,6 +152,11 @@ class ReplaceRule {
       replacement: (row['replacement'] as String?) ?? '',
       isRegex: (row['is_regex'] as num? ?? 1).toInt() != 0,
       scope: (row['scope'] as String?) ?? '',
+      excludeScope: (row['exclude_scope'] as String?) ?? '',
+      scopeTitle: (row['scope_title'] as num? ?? 0).toInt() != 0,
+      scopeContent: (row['scope_content'] as num? ?? 1).toInt() != 0,
+      group: (row['rule_group'] as String?) ?? '',
+      timeoutMillisecond: (row['timeout_ms'] as num? ?? 3000).toInt(),
       isEnabled: (row['enabled'] as num? ?? 1).toInt() != 0,
       order: (row['sort_order'] as num? ?? 0).toInt(),
     );
@@ -119,6 +170,11 @@ class ReplaceRule {
     'replacement': replacement,
     'is_regex': isRegex ? 1 : 0,
     'scope': scope,
+    'exclude_scope': excludeScope,
+    'scope_title': scopeTitle ? 1 : 0,
+    'scope_content': scopeContent ? 1 : 0,
+    'rule_group': group,
+    'timeout_ms': timeoutMillisecond,
     'enabled': isEnabled ? 1 : 0,
     'sort_order': order,
   };
@@ -152,25 +208,30 @@ class ReplaceRule {
   ///   - 以 `!` 开头视为排除条目（命中则不生效）；
   ///   - 其余为包含条目（命中书名或书源 URL 即生效）。
   bool matchesScope({String? bookTitle, String? sourceUrl}) {
-    final raw = scope.trim();
-    if (raw.isEmpty) return true;
-    final tokens = raw
-        .split(RegExp(r'[,，;；\r\n|]+'))
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
-    if (tokens.isEmpty) return true;
-
     final title = (bookTitle ?? '').trim().toLowerCase();
     final url = (sourceUrl ?? '').trim().toLowerCase();
 
     final includes = <String>[];
     final excludes = <String>[];
-    for (final t in tokens) {
-      if (t.startsWith('!') && t.length > 1) {
-        excludes.add(t.substring(1).trim().toLowerCase());
-      } else {
-        includes.add(t.toLowerCase());
+    final raw = scope.trim();
+    if (raw.isNotEmpty) {
+      final tokens = raw
+          .split(RegExp(r'[,，;；\r\n|]+'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      for (final t in tokens) {
+        if (t.startsWith('!') && t.length > 1) {
+          excludes.add(t.substring(1).trim().toLowerCase());
+        } else {
+          includes.add(t.toLowerCase());
+        }
+      }
+    }
+    if (excludeScope.trim().isNotEmpty) {
+      for (final ex in excludeScope.split(RegExp(r'[,，;；\r\n|]+'))) {
+        final t = ex.trim().toLowerCase();
+        if (t.isNotEmpty) excludes.add(t);
       }
     }
 
@@ -190,6 +251,31 @@ class ReplaceRule {
     }
     if (includes.isEmpty) return true;
     return includes.any(matchToken);
+  }
+
+  /// 判断单条规则是否命中文本并返回替换后结果（用于阅读页「生效净化规则」检查）。
+  static (String text, List<ReplaceRule> hits) applyListWithHits(
+    List<ReplaceRule> rules,
+    String input, {
+    String? bookTitle,
+    String? sourceUrl,
+    bool isTitle = false,
+  }) {
+    var current = input;
+    final hits = <ReplaceRule>[];
+    for (final rule in rules) {
+      if (!rule.isEnabled) continue;
+      if (isTitle ? !rule.scopeTitle : !rule.scopeContent) continue;
+      if (!rule.matchesScope(bookTitle: bookTitle, sourceUrl: sourceUrl)) {
+        continue;
+      }
+      final next = rule.applyTo(current);
+      if (next != current) {
+        hits.add(rule);
+        current = next;
+      }
+    }
+    return (current, hits);
   }
 
   /// 将单条规则应用到正文（非法正则自动容错跳过）。

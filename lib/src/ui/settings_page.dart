@@ -14,11 +14,16 @@ import '../data/tts_voice_store.dart';
 import '../features/book_source/replace_rule_store.dart';
 import '../features/book_source/replace_rules_page.dart';
 import '../features/book_source/source_debugger_page.dart';
+import '../features/reader/dict_rules_page.dart';
+import '../features/reader/txt_toc_rules_page.dart';
+import '../features/rss/rss_page.dart';
 import '../features/settings/about_page.dart';
 import '../features/settings/appearance_studio_page.dart';
+import '../features/settings/http_tts_page.dart';
 import '../features/settings/reading_defaults_page.dart';
 import '../features/settings/system_about_page.dart';
 import '../features/settings/tts_settings_page.dart';
+import '../features/web_service/web_service_page.dart';
 import '../source/source_store.dart';
 import '../util/format.dart';
 import 'ai_chat_page.dart';
@@ -224,12 +229,12 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         );
 
-        final sourceSection = Column(
+        final sourceRulesSection = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const _SectionTitle(
-              title: '书源与阅读记录',
-              caption: 'Legado 书源 · 净化规则 · 统计与书签',
+              title: '书源与规则',
+              caption: 'Legado 书源 · 净化 · 目录 / 字典 / TTS',
             ),
             const SizedBox(height: 8),
             _SettingsGroupCard(
@@ -268,6 +273,63 @@ class _SettingsPageState extends State<SettingsPage> {
                   subtitle:
                       '已启用 ${ReplaceRuleStore.shared.enabledCount} / ${ReplaceRuleStore.shared.rules.length} 条替换规则',
                   onTap: () => _push(const ReplaceRulesPage()),
+                ),
+                _SettingsNavRow(
+                  glyph: SakuraGlyph.typography,
+                  badgeColor: const Color(0xFF6B7280),
+                  title: 'TXT 目录规则',
+                  subtitle: '兼容阅读 3.0 txtTocRule.json，自定义章节识别正则',
+                  onTap: () => _push(const TxtTocRulesPage()),
+                ),
+                _SettingsNavRow(
+                  glyph: SakuraGlyph.sources,
+                  badgeColor: const Color(0xFF0EA5E9),
+                  title: '字典规则',
+                  subtitle: '兼容阅读 3.0 dictRule.json，长按正文查词典',
+                  onTap: () => _push(const DictRulesPage()),
+                ),
+                _SettingsNavRow(
+                  glyph: SakuraGlyph.audio,
+                  badgeColor: const Color(0xFF8B5CF6),
+                  title: 'HTTP TTS 语音规则',
+                  subtitle: '兼容阅读 3.0 httpTTS.json，接入在线语音引擎',
+                  onTap: () => _push(const HttpTtsPage()),
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final readingRecordsSection = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _SectionTitle(
+              title: '订阅与阅读记录',
+              caption: 'RSS 订阅 · 局域网传书 · 统计与书签',
+            ),
+            const SizedBox(height: 8),
+            _SettingsGroupCard(
+              preset: preset,
+              children: [
+                _SettingsNavRow(
+                  glyph: SakuraGlyph.sources,
+                  badgeColor: const Color(0xFFF97316),
+                  title: 'RSS 订阅',
+                  subtitle: '标准 RSS / Atom 与阅读 3.0 订阅源及收藏',
+                  onTap: () => _push(const RssPage()),
+                ),
+                _SettingsNavRow(
+                  glyph: SakuraGlyph.backup,
+                  badgeColor: const Color(0xFF0D9488),
+                  title: 'Web 服务与局域网传输',
+                  subtitle: '电脑网页管理书架传书 / 局域网互传备份',
+                  onTap: () => _push(
+                    WebServicePage(
+                      prefs: widget.prefs,
+                      bookStore: widget.store,
+                      sourceStore: widget.sourceStore,
+                    ),
+                  ),
                 ),
                 _SettingsNavRow(
                   glyph: SakuraGlyph.typography,
@@ -407,7 +469,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: [
-                                      sourceSection,
+                                      sourceRulesSection,
+                                      const SizedBox(height: 18),
+                                      readingRecordsSection,
                                       const SizedBox(height: 18),
                                       systemSection,
                                     ],
@@ -424,7 +488,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         const SizedBox(height: 18),
                         companionSection,
                         const SizedBox(height: 18),
-                        sourceSection,
+                        sourceRulesSection,
+                        const SizedBox(height: 18),
+                        readingRecordsSection,
                         const SizedBox(height: 18),
                         systemSection,
                       ],
@@ -587,9 +653,9 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      backgroundColor: sakura.card,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       builder: (sheetCtx) {
         return AnimatedBuilder(
@@ -649,8 +715,10 @@ class _SettingsPageState extends State<SettingsPage> {
                           final book = widget.store.byId(b.bookId);
                           final bookTitle = book?.title ?? '已移除书籍';
                           return Material(
-                            color: sakura.surfaceSubtle,
-                            borderRadius: BorderRadius.circular(14),
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainer,
+                            borderRadius: BorderRadius.circular(12),
                             child: ListTile(
                               title: Text(
                                 '$bookTitle · ${b.chapterTitle}',
@@ -1112,12 +1180,13 @@ class _SettingsGroupCard extends StatelessWidget {
       }
     }
 
+    final scheme = Theme.of(context).colorScheme;
     return Container(
       decoration: BoxDecoration(
-        color: sakura.card,
-        borderRadius: BorderRadius.circular(isPop ? 16 : 20),
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isPop ? sakura.inkPrimary : sakura.hairline,
+          color: isPop ? sakura.inkPrimary : scheme.outlineVariant,
           width: isPop ? 1.6 : 1,
         ),
         boxShadow: isPop
@@ -1127,16 +1196,10 @@ class _SettingsGroupCard extends StatelessWidget {
                   offset: const Offset(3, 3),
                 ),
               ]
-            : [
-                BoxShadow(
-                  color: sakura.coverShadow.withAlpha(16),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+            : null,
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(isPop ? 14.5 : 19),
+        borderRadius: BorderRadius.circular(15),
         child: Column(mainAxisSize: MainAxisSize.min, children: divided),
       ),
     );

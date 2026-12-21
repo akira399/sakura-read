@@ -18,7 +18,7 @@ class AppInfo {
   AppInfo._();
 
   /// 语义化版本（不含 build 号）。
-  static const String version = '2.4.0';
+  static const String version = '2.5.0';
 
   /// 作者。
   static const String author = 'akira399';
@@ -55,6 +55,11 @@ class AppInfo {
       name: 'Legado（阅读 3.0）',
       repo: 'https://github.com/gedoor/legado',
       note: '兼容书源 JSON 规则生态、JS 扩展约定与书架备份格式参考（全套以 Dart 独立实现）',
+    ),
+    OpenSourceCredit(
+      name: 'DR Reader',
+      repo: 'https://github.com/yldm-ai/dr-reader',
+      note: '书内持久化多轮问书、按需全书/联网检索与笔记无损导入导出思路参考',
     ),
     OpenSourceCredit(
       name: 'legado-with-MD3',

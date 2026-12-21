@@ -116,6 +116,7 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
           min: 1.0,
           max: 2.6,
           divisions: 16,
+          step: 0.1,
           display: widget.prefs.lineHeight.toStringAsFixed(1),
           onChanged: widget.prefs.setLineHeight,
         ),
@@ -124,7 +125,8 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
           value: widget.prefs.paragraphSpacing,
           min: 0,
           max: 40,
-          divisions: 20,
+          divisions: 40,
+          step: 1,
           display: widget.prefs.paragraphSpacing.round().toString(),
           onChanged: widget.prefs.setParagraphSpacing,
         ),
@@ -133,25 +135,88 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
           value: widget.prefs.letterSpacing,
           min: 0,
           max: 3,
-          divisions: 12,
+          divisions: 30,
+          step: 0.1,
           display: widget.prefs.letterSpacing.toStringAsFixed(1),
           onChanged: widget.prefs.setLetterSpacing,
         ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Text(
+              '左右边距',
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.visible,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const Spacer(),
+            InkWell(
+              onTap: () => widget.prefs.setReaderMarginLinked(
+                !widget.prefs.readerMarginLinked,
+              ),
+              borderRadius: BorderRadius.circular(999),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.prefs.readerMarginLinked
+                          ? Icons.link_rounded
+                          : Icons.link_off_rounded,
+                      size: 14,
+                      color: widget.prefs.readerMarginLinked
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.prefs.readerMarginLinked ? '左右同步' : '独立调节',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: widget.prefs.readerMarginLinked
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
         _sliderRow(
-          label: '左右边距',
-          value: widget.prefs.readerMarginH,
-          min: 8,
-          max: 48,
-          divisions: 20,
-          display: widget.prefs.readerMarginH.round().toString(),
-          onChanged: widget.prefs.setReaderMarginH,
+          label: '左边距',
+          value: widget.prefs.readerMarginLeft,
+          min: 0,
+          max: 64,
+          divisions: 64,
+          step: 1,
+          display: widget.prefs.readerMarginLeft.round().toString(),
+          onChanged: widget.prefs.setReaderMarginLeft,
+        ),
+        _sliderRow(
+          label: '右边距',
+          value: widget.prefs.readerMarginRight,
+          min: 0,
+          max: 64,
+          divisions: 64,
+          step: 1,
+          display: widget.prefs.readerMarginRight.round().toString(),
+          onChanged: widget.prefs.setReaderMarginRight,
         ),
         _sliderRow(
           label: '距顶部',
           value: widget.prefs.readerPaddingTop,
           min: 0,
           max: 160,
-          divisions: 32,
+          divisions: 80,
+          step: 2,
           display: widget.prefs.readerPaddingTop.round().toString(),
           onChanged: widget.prefs.setReaderPaddingTop,
         ),
@@ -160,10 +225,31 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
           value: widget.prefs.readerPaddingBottom,
           min: 0,
           max: 160,
-          divisions: 32,
+          divisions: 80,
+          step: 2,
           display: widget.prefs.readerPaddingBottom.round().toString(),
           onChanged: widget.prefs.setReaderPaddingBottom,
         ),
+        const SizedBox(height: 6),
+        const _Label('字重粗细'),
+        const SizedBox(height: 6),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 0, label: Text('细')),
+              ButtonSegment(value: 1, label: Text('标准')),
+              ButtonSegment(value: 2, label: Text('适中')),
+              ButtonSegment(value: 3, label: Text('加粗')),
+            ],
+            selected: {widget.prefs.readerFontWeightIndex},
+            onSelectionChanged: (s) =>
+                widget.prefs.setReaderFontWeightIndex(s.first),
+            showSelectedIcon: false,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          ),
+        ),
+        const SizedBox(height: 6),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,
@@ -240,7 +326,8 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
         (p.lineHeight - preset.lineHeight).abs() < 0.05 &&
         (p.paragraphSpacing - preset.paragraphSpacing).abs() < 0.5 &&
         (p.letterSpacing - preset.letterSpacing).abs() < 0.05 &&
-        (p.readerMarginH - preset.marginH).abs() < 0.5 &&
+        (p.readerMarginLeft - preset.marginH).abs() < 0.5 &&
+        (p.readerMarginRight - preset.marginH).abs() < 0.5 &&
         p.paragraphIndent &&
         p.textJustify;
   }
@@ -679,6 +766,82 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
             style: TextStyle(fontSize: 13.5),
           ),
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: widget.prefs.readerHideStatusBar,
+          onChanged: widget.prefs.setReaderHideStatusBar,
+          title: const Text('隐藏系统状态栏', style: TextStyle(fontSize: 13.5)),
+          subtitle: Text(
+            '关闭后阅读时保留顶部时间与电量状态栏',
+            style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const _Label('屏幕方向'),
+        const SizedBox(height: 6),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'system', label: Text('跟随')),
+              ButtonSegment(value: 'portrait', label: Text('竖屏')),
+              ButtonSegment(value: 'landscape', label: Text('横屏')),
+              ButtonSegment(value: 'sensor', label: Text('自动')),
+            ],
+            selected: {widget.prefs.readerOrientation},
+            onSelectionChanged: (s) =>
+                widget.prefs.setReaderOrientation(s.first),
+            showSelectedIcon: false,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: widget.prefs.readerBrightnessFollowSystem,
+          onChanged: widget.prefs.setReaderBrightnessFollowSystem,
+          title: const Text('亮度跟随系统', style: TextStyle(fontSize: 13.5)),
+        ),
+        if (!widget.prefs.readerBrightnessFollowSystem)
+          _sliderRow(
+            label: '亮度',
+            value: widget.prefs.readerBrightness,
+            min: 0.05,
+            max: 1.0,
+            divisions: 19,
+            display: '${(widget.prefs.readerBrightness * 100).round()}%',
+            onChanged: widget.prefs.setReaderBrightness,
+          ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          value: widget.prefs.readerBrightnessGesture,
+          onChanged: widget.prefs.setReaderBrightnessGesture,
+          title: const Text('左侧上下滑动调亮度', style: TextStyle(fontSize: 13.5)),
+        ),
+        _sliderRow(
+          label: '自动翻页',
+          value: widget.prefs.autoReadSpeed,
+          min: 1.0,
+          max: 30.0,
+          divisions: 29,
+          display: '${widget.prefs.autoReadSpeed.round()}s',
+          onChanged: widget.prefs.setAutoReadSpeed,
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: const Icon(Icons.grid_on_rounded, size: 20),
+          title: const Text('点击区域设置（9 宫格）', style: TextStyle(fontSize: 13.5)),
+          subtitle: Text(
+            '自定义屏幕 9 个区域的翻页/菜单动作',
+            style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+          ),
+          trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+          onTap: _showClickActionConfigDialog,
+        ),
         if (petStore != null)
           AnimatedBuilder(
             animation: petStore,
@@ -695,6 +858,147 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
             ),
           ),
       ],
+    );
+  }
+
+  Future<void> _showClickActionConfigDialog() async {
+    const labels = <String, String>{
+      'prev': '上一页',
+      'next': '下一页',
+      'menu': '菜单',
+      'prevChapter': '上一章',
+      'nextChapter': '下一章',
+      'none': '无',
+    };
+    const cycle = <String>[
+      'prev',
+      'next',
+      'menu',
+      'prevChapter',
+      'nextChapter',
+      'none',
+    ];
+    var actions = List<String>.from(widget.prefs.clickActions);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('点击区域设置（9 宫格）'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                '点击格子切换动作；也可以使用下方快捷预设。',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: 240,
+                height: 240,
+                child: GridView.builder(
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    mainAxisSpacing: 6,
+                    crossAxisSpacing: 6,
+                  ),
+                  itemCount: 9,
+                  itemBuilder: (_, i) {
+                    final act = actions[i];
+                    return OutlinedButton(
+                      onPressed: () {
+                        final nextIdx = (cycle.indexOf(act) + 1) % cycle.length;
+                        setDlg(() => actions[i] = cycle[nextIdx]);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: Text(
+                        labels[act] ?? act,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    label: const Text('标准三栏'),
+                    onPressed: () => setDlg(
+                      () => actions = [
+                        'prev',
+                        'prev',
+                        'next',
+                        'prev',
+                        'menu',
+                        'next',
+                        'prev',
+                        'next',
+                        'next',
+                      ],
+                    ),
+                  ),
+                  ActionChip(
+                    label: const Text('全屏下一页'),
+                    onPressed: () => setDlg(
+                      () => actions = [
+                        'next',
+                        'next',
+                        'next',
+                        'next',
+                        'menu',
+                        'next',
+                        'next',
+                        'next',
+                        'next',
+                      ],
+                    ),
+                  ),
+                  ActionChip(
+                    label: const Text('左手单手'),
+                    onPressed: () => setDlg(
+                      () => actions = [
+                        'next',
+                        'next',
+                        'prev',
+                        'next',
+                        'menu',
+                        'prev',
+                        'next',
+                        'next',
+                        'prev',
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                widget.prefs.setClickActions(actions);
+                Navigator.pop(ctx);
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -717,8 +1021,11 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
     required int divisions,
     required String display,
     required ValueChanged<double> onChanged,
+    double? step,
   }) {
     final scheme = Theme.of(context).colorScheme;
+    double applyStep(double delta) =>
+        (((value + delta) * 100).round() / 100).clamp(min, max).toDouble();
     return Row(
       children: [
         SizedBox(
@@ -731,6 +1038,13 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
             style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
           ),
         ),
+        if (step != null)
+          _StepButton(
+            label: '−',
+            onTap: value > min + 1e-6
+                ? () => onChanged(applyStep(-step))
+                : null,
+          ),
         Expanded(
           child: SliderTheme(
             data: _compactSliderTheme(context),
@@ -743,8 +1057,15 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
             ),
           ),
         ),
+        if (step != null) ...[
+          _StepButton(
+            label: '+',
+            onTap: value < max - 1e-6 ? () => onChanged(applyStep(step)) : null,
+          ),
+          const SizedBox(width: 6),
+        ],
         SizedBox(
-          width: 36,
+          width: step != null ? 32 : 36,
           child: Text(
             display,
             textAlign: TextAlign.end,
@@ -776,7 +1097,7 @@ class _StepButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Container(
-        width: 30,
+        width: 28,
         height: 26,
         alignment: Alignment.center,
         decoration: BoxDecoration(

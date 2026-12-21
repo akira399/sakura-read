@@ -15,6 +15,7 @@ import '../../core/theme/sakura_layout.dart';
 import '../../data/book_store.dart';
 import '../../data/prefs.dart';
 import '../../features/book_source/source_debugger_page.dart';
+import '../../features/rss/rss_page.dart';
 import '../../source/models.dart';
 import '../../source/online_repo.dart';
 import '../../source/source_store.dart';
@@ -67,6 +68,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _loading = false;
   String? _error;
   List<_MergedBook> _books = const [];
+
+  /// 当前模式：0 = 书源发现，1 = RSS 订阅。
+  int _mode = 0;
 
   /// 统计信息（无可用源时提示用）。
   ({int capable, int total, int jsOnly})? _stats;
@@ -127,15 +131,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_category != null) _load();
   }
 
-  /// 切换书源。
-  void _selectSource(BookSource s) {
+  /// 切换书源（支持异步求值 `@js:` / `<js>` exploreUrl）。
+  Future<void> _selectSource(BookSource s) async {
+    final syncCats = OnlineRepo.parseExploreCategories(s);
     setState(() {
       _source = s;
-      _categories = OnlineRepo.parseExploreCategories(s);
-      _category = _categories.isNotEmpty ? _categories.first : null;
+      _categories = syncCats;
+      _category = syncCats.isNotEmpty ? syncCats.first : null;
       _books = const [];
       _error = null;
     });
+    if (syncCats.isEmpty && OnlineRepo.hasJsExplore(s)) {
+      final asyncCats = await OnlineRepo.parseExploreCategoriesAsync(s);
+      if (!mounted || _source?.bookSourceUrl != s.bookSourceUrl) return;
+      setState(() {
+        _categories = asyncCats;
+        _category = asyncCats.isNotEmpty ? asyncCats.first : null;
+      });
+    }
     if (_category != null) _load();
   }
 
@@ -190,52 +203,66 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_sources.isEmpty) return _buildEmpty();
     final shortLandscape = SakuraLayout.isShortLandscape(context);
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: shortLandscape ? 46 : null,
-        title: const Text('发现'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: TextButton.icon(
-              onPressed: _openAiSourceStudio,
-              icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-              label: const Text('AI 写源'),
-            ),
-          ),
-          IconButton(
-            tooltip: '查找书源',
-            icon: const Icon(Icons.search),
-            onPressed: _findSource,
-          ),
-          IconButton(
-            onPressed: () => _reloadSources(),
-            icon: const Icon(Icons.refresh_rounded),
-            tooltip: '重新检测书源',
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        bottom: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: SakuraLayout.contentMaxWidth,
-            ),
-            child: Column(
-              children: [
-                _buildSourceSelector(),
-                if (_categories.isNotEmpty) _buildCategoryBar(),
-                const Divider(height: 1),
-                Expanded(child: _buildList()),
-              ],
-            ),
-          ),
+        title: SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('发现')),
+            ButtonSegment(value: 1, label: Text('RSS')),
+          ],
+          selected: {_mode},
+          showSelectedIcon: false,
+          onSelectionChanged: (s) => setState(() => _mode = s.first),
+          style: const ButtonStyle(visualDensity: VisualDensity.compact),
         ),
+        actions: _mode == 1
+            ? null
+            : [
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: TextButton.icon(
+                    onPressed: _openAiSourceStudio,
+                    icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                    label: const Text('AI 写源'),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '查找书源',
+                  icon: const Icon(Icons.search),
+                  onPressed: _findSource,
+                ),
+                IconButton(
+                  onPressed: () => _reloadSources(),
+                  icon: const Icon(Icons.refresh_rounded),
+                  tooltip: '重新检测书源',
+                ),
+              ],
       ),
+      body: _mode == 1
+          ? const RssPage(embedded: true)
+          : _sources.isEmpty
+          ? _buildEmpty()
+          : SafeArea(
+              top: false,
+              bottom: false,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: SakuraLayout.contentMaxWidth,
+                  ),
+                  child: Column(
+                    children: [
+                      _buildSourceSelector(),
+                      if (_categories.isNotEmpty) _buildCategoryBar(),
+                      const Divider(height: 1),
+                      Expanded(child: _buildList()),
+                    ],
+                  ),
+                ),
+              ),
+            ),
     );
   }
 

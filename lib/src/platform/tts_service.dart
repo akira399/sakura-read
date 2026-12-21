@@ -316,6 +316,9 @@ class TtsService extends ChangeNotifier {
         _usingOffline = false;
         _activeEngine = engine ?? _activeEngine ?? 'system';
         _lastError = null;
+        if (_voice != null && _voice!.isNotEmpty) {
+          await _applyVoice();
+        }
         notifyListeners();
         return true;
       }
@@ -335,13 +338,22 @@ class TtsService extends ChangeNotifier {
   /// 单说话人包只换模型；多说话人包（如 aishell3 的 174 人）不重启引擎，
   /// 只换 synthesize 的 sid。
   Future<bool> setVoicePack(String packId, int sid) async {
+    final changed = _voicePack != packId || _voiceSid != sid;
     _voicePack = packId;
     _voiceSid = sid;
+    if (changed) {
+      _prefetchKey = null;
+      _prefetchFuture = null;
+    }
     if (!_usingOffline) {
       // 还没起引擎，等真正朗读时按新配置加载
       return true;
     }
-    return _applyVoicePack();
+    final ok = await _applyVoicePack();
+    if (changed && _speaking) {
+      unawaited(_speakCurrent(flush: true));
+    }
+    return ok;
   }
 
   /// 把当前语音包配置应用到引擎。
@@ -574,7 +586,11 @@ class TtsService extends ChangeNotifier {
   /// 每次开始朗读前自动套用（换引擎时由原生返回 false，静默忽略）。
   Future<bool> setPreferredVoice(String voice) async {
     _voice = voice.isEmpty ? null : voice;
-    return _applyVoice();
+    final ok = await _applyVoice();
+    if (!_usingOffline && _speaking && ok) {
+      await _speakCurrent(flush: true);
+    }
+    return ok;
   }
 
   Future<bool> _applyVoice() async {

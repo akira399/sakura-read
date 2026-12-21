@@ -54,6 +54,8 @@ class MainActivity : FlutterActivity() {
     // 冷启动时系统把文件 intent 传进来，Dart 尚未就绪 → 先存路径等 Dart 来取；
     // 热启动（已有实例）时通过 [notifyFileOpened] 直接推送。
     private var pendingOpenPath: String? = null
+    private var pendingPickBackupResult: MethodChannel.Result? = null
+    private val pickBackupRequestCode = 2048
     private var launchBackdropCleared = false
     private var preferHighRefresh = true
     private var isAudioDucked = false
@@ -169,6 +171,11 @@ class MainActivity : FlutterActivity() {
         }
         // 内置本地小模型（离线 AI）通道，与 TTS 一样挂在这个 Activity 上
         localLlm = LocalLlmEngine(this, flutterEngine.dartExecutor.binaryMessenger)
+        // 原生 Legado 3.0 书源引擎通道（Rhino + Jsoup + JsoupXpath + JsonPath + OkHttp3 + Hutool Crypto）
+        com.example.operit_flutter_project.legado.LegadoMethodChannel.register(
+            this,
+            flutterEngine.dartExecutor.binaryMessenger,
+        )
         // 音量键事件通道：原生 onKeyDown 通过它把翻页动作送回 Dart
         keyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, keysChannelName)
         // 文件打开通道：独立于 native 通道（两处都要 setMethodCallHandler，
@@ -245,6 +252,70 @@ class MainActivity : FlutterActivity() {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     }
                     result.success(null)
+                }
+                "setScreenBrightness" -> {
+                    val value = (call.arguments as? Number)?.toFloat()
+                    runOnUiThread {
+                        val lp = window.attributes
+                        lp.screenBrightness = if (value == null || value < 0f) {
+                            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        } else {
+                            value.coerceIn(0.01f, 1.0f)
+                        }
+                        window.attributes = lp
+                        result.success(null)
+                    }
+                }
+                "getScreenBrightness" -> {
+                    val cur = window.attributes.screenBrightness
+                    val out = if (cur < 0f) {
+                        try {
+                            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255.0
+                        } catch (_: Exception) {
+                            0.5
+                        }
+                    } else {
+                        cur.toDouble()
+                    }
+                    result.success(out)
+                }
+                "setScreenOrientation" -> {
+                    val mode = call.arguments as? String ?: "system"
+                    requestedOrientation = when (mode) {
+                        "portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        "sensor" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                        else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                    result.success(null)
+                }
+                "pickBackupFile" -> {
+                    if (pendingPickBackupResult != null) {
+                        result.success(null)
+                    } else {
+                        pendingPickBackupResult = result
+                        try {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/json",
+                                        "text/plain",
+                                        "application/octet-stream",
+                                    ),
+                                )
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, pickBackupRequestCode)
+                        } catch (_: Exception) {
+                            pendingPickBackupResult = null
+                            result.success(null)
+                        }
+                    }
                 }
                 "getStorageRoot" -> {
                     val root = Environment.getExternalStorageDirectory()
@@ -1025,6 +1096,29 @@ class MainActivity : FlutterActivity() {
         val listener = motionSensorListener ?: return
         motionSensorManager?.unregisterListener(listener)
         motionSensorListener = null
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == pickBackupRequestCode) {
+            val cb = pendingPickBackupResult
+            pendingPickBackupResult = null
+            if (resultCode == RESULT_OK && data?.data != null) {
+                val uri = data.data!!
+                Thread {
+                    val copied = try {
+                        copyContentToCache(uri)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    runOnUiThread { cb?.success(copied) }
+                }.start()
+            } else {
+                cb?.success(null)
+            }
+        }
     }
 
     override fun onDestroy() {

@@ -13,6 +13,7 @@ import 'analyze_rule.dart';
 import 'analyze_url.dart';
 import 'http_client.dart';
 import 'js_engine.dart';
+import 'legado_native_engine.dart';
 import 'models.dart';
 import 'source_store.dart';
 
@@ -212,6 +213,21 @@ class OnlineRepo {
     final started = DateTime.now();
     int elapsed() => DateTime.now().difference(started).inMilliseconds;
     try {
+      if (LegadoNativeEngine.isAvailable) {
+        await _gateFor(source).waitSlot();
+        final nativeBooks = await LegadoNativeEngine.search(
+          source,
+          key,
+          page: page,
+        );
+        if (nativeBooks != null) {
+          return SourceSearchResult(
+            source: source,
+            books: nativeBooks,
+            elapsedMs: elapsed(),
+          );
+        }
+      }
       final rawUrl = source.searchUrl;
       if (rawUrl == null || rawUrl.trim().isEmpty) {
         throw const FormatException('未配置搜索地址（searchUrl）');
@@ -552,12 +568,38 @@ class OnlineRepo {
         raw.startsWith('@JS:');
   }
 
+  /// 异步解析发现分类（在 Android 上支持 `@js:` / `<js>...</js>` 动态生成分类）。
+  static Future<List<ExploreCategory>> parseExploreCategoriesAsync(
+    BookSource source,
+  ) async {
+    if (LegadoNativeEngine.isAvailable && hasJsExplore(source)) {
+      try {
+        final nativeCats = await LegadoNativeEngine.evalExploreCategories(
+          source,
+        );
+        if (nativeCats != null && nativeCats.isNotEmpty) return nativeCats;
+      } catch (_) {}
+    }
+    return parseExploreCategories(source);
+  }
+
   /// 抓取某个分类的一页书单（复用搜索页解析规则 [ExploreRule]）。
   Future<List<SearchBook>> exploreOne(
     BookSource source,
     ExploreCategory category, {
     int page = 1,
   }) async {
+    if (LegadoNativeEngine.isAvailable) {
+      try {
+        await _gateFor(source).waitSlot();
+        final nativeBooks = await LegadoNativeEngine.explore(
+          source,
+          category.url,
+          page: page,
+        );
+        if (nativeBooks != null) return nativeBooks;
+      } catch (_) {}
+    }
     final url = _renderExploreUrl(category.url, source.bookSourceUrl, page);
     final headers = _mergeHeaders(source, const {});
     await _gateFor(source).waitSlot();

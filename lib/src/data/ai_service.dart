@@ -65,8 +65,8 @@ const List<AiProviderPreset> kAiProviderPresets = [
     id: 'kimi',
     name: 'Kimi',
     baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
-    hint: '月之暗面长上下文',
+    defaultModel: 'kimi-k2-turbo-preview',
+    hint: '月之暗面长上下文（可用「拉取模型」查看最新可用 ID）',
   ),
   AiProviderPreset(
     id: 'ollama',
@@ -360,6 +360,77 @@ class AiService {
     return '$url/chat/completions';
   }
 
+  /// 拼接模型列表请求地址（OpenAI 兼容 `/v1/models`）。
+  static String modelsEndpointFor(String baseUrl) {
+    var url = baseUrl.trim();
+    if (url.isEmpty) return '';
+    if (url.endsWith('/chat/completions')) {
+      url = url.substring(0, url.length - '/chat/completions'.length);
+    }
+    url = url.replaceFirst(RegExp(r'/+$'), '');
+    if (url.endsWith('/models')) return url;
+    return '$url/models';
+  }
+
+  /// 拉取当前服务商账号下真实可用的模型列表（解决 Kimi 等旧模型名 404）。
+  Future<List<String>> fetchModels({
+    required String baseUrl,
+    required String apiKey,
+  }) async {
+    final endpoint = modelsEndpointFor(baseUrl);
+    if (endpoint.isEmpty) throw AiException('还没有填写 AI 接口地址');
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw AiException('接口地址格式不对，示例：https://api.moonshot.cn/v1');
+    }
+    final headers = <String, String>{
+      if (apiKey.trim().isNotEmpty) 'Authorization': 'Bearer ${apiKey.trim()}',
+    };
+    http.Response resp;
+    try {
+      resp = await _client
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw AiException('拉取模型列表超时，请检查网络');
+    } catch (_) {
+      throw AiException('连接失败，请检查网络或接口地址');
+    }
+    if (resp.statusCode != 200) {
+      throw AiException(
+        _httpError(
+          resp.statusCode,
+          utf8.decode(resp.bodyBytes, allowMalformed: true),
+        ),
+      );
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
+    } on FormatException {
+      throw AiException('接口返回的不是 JSON，无法解析模型列表');
+    }
+    final ids = <String>{};
+    final list = decoded is Map
+        ? (decoded['data'] ?? decoded['models'])
+        : decoded;
+    if (list is List) {
+      for (final item in list) {
+        if (item is Map) {
+          final id = (item['id'] ?? item['name'])?.toString().trim() ?? '';
+          if (id.isNotEmpty) ids.add(id);
+        } else if (item is String && item.trim().isNotEmpty) {
+          ids.add(item.trim());
+        }
+      }
+    }
+    final sorted = ids.toList()..sort();
+    if (sorted.isEmpty) {
+      throw AiException('服务商未返回可用模型列表，请手动填写模型名');
+    }
+    return sorted;
+  }
+
   /// 发一轮对话，返回完整助手回复文本（非流式）。
   Future<String> chat({
     required AppPrefs prefs,
@@ -435,6 +506,21 @@ class AiService {
       {'role': 'system', 'content': systemPrompt ?? _excerptSystemPrompt},
       {'role': 'user', 'content': prompt},
     ],
+    maxTokens: maxTokens,
+    cancelToken: cancelToken,
+  );
+
+  /// 使用自定义消息列表进行多轮流式对话（供本书「问书」检索增强会话使用）。
+  Stream<String> streamMessages({
+    required AppPrefs prefs,
+    required List<Map<String, dynamic>> messages,
+    int maxTokens = 1600,
+    AiCancelToken? cancelToken,
+  }) => _postStream(
+    baseUrl: prefs.aiBaseUrl,
+    apiKey: prefs.aiApiKey,
+    model: prefs.aiModel,
+    messages: messages,
     maxTokens: maxTokens,
     cancelToken: cancelToken,
   );
@@ -1036,7 +1122,11 @@ class AiService {
       case 403:
         return 'API Key 不对或没有权限（HTTP $code），检查 Key 是否填对';
       case 404:
-        return '接口地址不对（HTTP 404），Base URL 一般以 /v1 结尾';
+        final detail = _snippet(body);
+        if (detail != '（无响应内容）') {
+          return '模型名不存在或接口地址有误（HTTP 404）：$detail（请点「拉取模型」选择可用模型，或确认 Base URL 以 /v1 结尾）';
+        }
+        return '模型名不存在或接口地址有误（HTTP 404），请确认模型名或 Base URL（一般以 /v1 结尾）';
       case 429:
         return '请求太频繁或额度用完了（HTTP 429），稍后再试或换个 Key';
       case 500:

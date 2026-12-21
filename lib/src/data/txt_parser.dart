@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:fast_gbk/fast_gbk.dart';
 
+import '../features/reader/txt_toc_rule.dart';
+
 /// TXT 解析结果。
 class TxtParseResult {
   TxtParseResult({
@@ -62,21 +64,56 @@ class TxtParser {
     RegExp(r'^[ \t　]*【[^】\n]{1,40}】[ \t　]*$'),
   ];
 
-  /// 从文件字节解析。
-  static TxtParseResult parseBytes(Uint8List bytes) {
-    final decoded = decodeBytes(bytes);
-    return parseText(decoded.text, encoding: decoded.encoding);
+  /// 从文件字节解析（支持强制指定编码、自定义正则与 [TxtTocRule] 列表）。
+  static TxtParseResult parseBytes(
+    Uint8List bytes, {
+    String? forceCharset,
+    String? customRegex,
+    List<TxtTocRule>? rules,
+  }) {
+    final decoded = decodeBytes(bytes, forceCharset: forceCharset);
+    return parseText(
+      decoded.text,
+      encoding: decoded.encoding,
+      customRegex: customRegex,
+      rules: rules,
+    );
   }
 
   /// 从已解码文本解析（text 为内容，encoding 仅作记录）。
-  static TxtParseResult parseText(String text, {String encoding = 'utf-8'}) {
+  static TxtParseResult parseText(
+    String text, {
+    String encoding = 'utf-8',
+    String? customRegex,
+    List<TxtTocRule>? rules,
+  }) {
     final clean = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    final chapters = splitChapters(clean);
+    final chapters = splitChapters(
+      clean,
+      customRegex: customRegex,
+      rules: rules,
+    );
     return TxtParseResult(text: clean, encoding: encoding, chapters: chapters);
   }
 
-  /// 章节切分：按行匹配常见章节标题模式。
-  static List<ChapterRefLike> splitChapters(String text) {
+  /// 章节切分：优先使用 [customRegex]，其次尝试启用的 [rules]，最后回落内置模式。
+  static List<ChapterRefLike> splitChapters(
+    String text, {
+    String? customRegex,
+    List<TxtTocRule>? rules,
+  }) {
+    final custom = customRegex?.trim() ?? '';
+    if (custom.isNotEmpty) {
+      final matched = _splitWithPattern(text, custom);
+      if (matched.length >= 2) return matched;
+    }
+    if (rules != null && rules.isNotEmpty) {
+      for (final r in rules) {
+        if (!r.enable || r.rule.trim().isEmpty) continue;
+        final matched = _splitWithPattern(text, r.rule);
+        if (matched.length >= 2) return matched;
+      }
+    }
     final markers = <_Marker>[];
 
     final numbered = <(int, _Marker)>[];
@@ -218,8 +255,62 @@ class TxtParser {
 
   // ---------- 编码探测 ----------
 
-  /// 探测并解码字节：BOM → UTF-8 → GBK → 兜底 UTF-8(容错)。
-  static ({String text, String encoding}) decodeBytes(Uint8List bytes) {
+  static List<ChapterRefLike> _splitWithPattern(String text, String pattern) {
+    RegExp re;
+    try {
+      re = RegExp(pattern, multiLine: true);
+    } catch (_) {
+      return const [];
+    }
+    final markers = <_Marker>[];
+    for (final m in re.allMatches(text)) {
+      final rawTitle = (m.group(0) ?? '').trim();
+      if (rawTitle.isEmpty || rawTitle.length > 60) continue;
+      markers.add(_Marker(title: _normalizeTitle(rawTitle), start: m.start));
+    }
+    if (markers.length < 2) return const [];
+    final refs = <ChapterRefLike>[];
+    if (markers.first.start > 400) {
+      refs.add(ChapterRefLike(title: '开始', start: 0, end: markers.first.start));
+    }
+    for (var i = 0; i < markers.length; i++) {
+      final cur = markers[i];
+      final end = i + 1 < markers.length ? markers[i + 1].start : text.length;
+      refs.add(ChapterRefLike(title: cur.title, start: cur.start, end: end));
+    }
+    return refs;
+  }
+
+  /// 探测并解码字节：若传入 [forceCharset]（如 `utf-8`/`gbk`/`utf-16le`/`utf-16be`）优先强制解码；
+  /// 否则自动按 BOM → UTF-8 → UTF-16 → GBK → UTF-8(容错) 顺序探测。
+  static ({String text, String encoding}) decodeBytes(
+    Uint8List bytes, {
+    String? forceCharset,
+  }) {
+    final forced = (forceCharset ?? '').trim().toLowerCase();
+    if (forced.isNotEmpty && forced != 'auto') {
+      if (forced == 'utf-8' || forced == 'utf8') {
+        return (
+          text: utf8.decode(bytes, allowMalformed: true),
+          encoding: 'utf-8',
+        );
+      }
+      if (forced == 'gbk' || forced == 'gb2312' || forced == 'gb18030') {
+        return (text: gbk.decode(bytes, allowMalformed: true), encoding: 'gbk');
+      }
+      if (forced == 'utf-16le') {
+        return (
+          text: _decodeUtf16(bytes, littleEndian: true),
+          encoding: 'utf-16le',
+        );
+      }
+      if (forced == 'utf-16be') {
+        return (
+          text: _decodeUtf16(bytes, littleEndian: false),
+          encoding: 'utf-16be',
+        );
+      }
+    }
     // BOM
     if (bytes.length >= 3 &&
         bytes[0] == 0xEF &&

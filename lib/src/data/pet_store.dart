@@ -278,9 +278,9 @@ class PetStore extends ChangeNotifier with ReliablePersistence {
 
   // ---------- 持久化 ----------
 
-  Future<void> load() async {
-    final dirs = _dirsOverride ?? await NativeBridge.appDirs();
-    _file = File('${dirs.files}/pet.json');
+  Future<void> load({AppDirs? dirs}) async {
+    final resolvedDirs = dirs ?? _dirsOverride ?? await NativeBridge.appDirs();
+    _file = File('${resolvedDirs.files}/pet.json');
     try {
       if (await _file!.exists()) {
         final data = await readJson(_file!);

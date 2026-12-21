@@ -63,7 +63,7 @@ const _petPoutSnackLines = [
 class _PetOverlayState extends State<PetOverlay>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   static const double _size = 76;
-  static const double _dockPeekHide = 26;
+  static const double _dockPeekHide = 42;
 
   late final AnimationController _celebrate;
   late final AnimationController _hearts;
@@ -336,10 +336,10 @@ class _PetOverlayState extends State<PetOverlay>
     }
   }
 
-  /// 闲置 4 秒后自动优雅贴边探头，避免挡住书架封面。
+  /// 闲置 2.5 秒后自动优雅贴边探头，避免挡住右侧箭头与按钮。
   void _scheduleIdleDock() {
     _dockTimer?.cancel();
-    _dockTimer = Timer(const Duration(seconds: 4), () {
+    _dockTimer = Timer(const Duration(milliseconds: 2500), () {
       if (!mounted || _dragging || _menuOpen || _maxX <= 0) return;
       final side = _dx < _maxX / 2 ? -1 : 1;
       setState(() {
@@ -836,8 +836,12 @@ class _PetOverlayState extends State<PetOverlay>
                                   ),
                                 ),
                                 child: AnimatedOpacity(
-                                  opacity: _dockedSide != 0 && _line == null
-                                      ? 0.94
+                                  opacity:
+                                      (_dockedSide != 0 &&
+                                          !_menuOpen &&
+                                          !_dragging &&
+                                          _line == null)
+                                      ? 0.72
                                       : 1.0,
                                   duration: const Duration(milliseconds: 220),
                                   child: SizedBox(

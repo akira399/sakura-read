@@ -100,7 +100,10 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   double fontSize = 18;
   double lineHeight = 1.75;
   double letterSpacing = 0;
-  double readerMarginH = 20;
+  double readerMarginLeft = 20;
+  double readerMarginRight = 20;
+  bool readerMarginLinked = false;
+  double get readerMarginH => (readerMarginLeft + readerMarginRight) / 2;
   bool textJustify = true;
 
   /// 段间距（每段之间的额外空隙，单位 px）。
@@ -155,6 +158,9 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 是否显示页脚（时间 / 页码 / 电量）。
   bool readerFooterVisible = true;
 
+  /// 阅读时是否隐藏系统顶部状态栏（默认隐藏，关闭后保留系统时间与电量）。
+  bool readerHideStatusBar = true;
+
   /// 字体：默认使用内置「霞鹜文楷」，空串 = 系统默认。
   String fontFamily = 'LXGWWenKai';
   int readerBgIndex = 0;
@@ -170,6 +176,109 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 用户反馈「音量键翻页」——很多人习惯单手用音量键翻页，所以默认开启；
   /// 只在阅读页内生效，退出阅读页立刻解绑，不影响其它页面调音量。
   bool volumeKeyPaging = true;
+
+  // ---- Legado 3.0 阅读交互对齐 ----
+  bool readerBrightnessFollowSystem = true;
+  double readerBrightness = 0.5;
+  bool readerBrightnessGesture = true;
+  int readerFontWeightIndex = 1; // 0=w300, 1=w400, 2=w500, 3=w700
+  String readerOrientation = 'system'; // system / portrait / landscape / sensor
+  List<String> clickActions = <String>[
+    'prev',
+    'prev',
+    'next',
+    'prev',
+    'menu',
+    'next',
+    'prev',
+    'next',
+    'next',
+  ];
+  double autoReadSpeed = 6.0; // seconds per page (or scroll speed factor)
+  bool autoReadScrollMode = false;
+  bool autoWebdavBackup = false;
+  String activeHttpTtsId = '';
+
+  FontWeight get readerFontWeight => switch (readerFontWeightIndex) {
+    0 => FontWeight.w300,
+    2 => FontWeight.w500,
+    3 => FontWeight.w700,
+    _ => FontWeight.w400,
+  };
+
+  void setReaderBrightnessFollowSystem(bool v) {
+    readerBrightnessFollowSystem = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderBrightness(double v) {
+    readerBrightness = v.clamp(0.01, 1.0);
+    readerBrightnessFollowSystem = false;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderBrightnessGesture(bool v) {
+    readerBrightnessGesture = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderFontWeightIndex(int v) {
+    readerFontWeightIndex = v.clamp(0, 3);
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderOrientation(String mode) {
+    readerOrientation = mode;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setClickActions(List<String> actions) {
+    if (actions.length != 9) return;
+    clickActions = List<String>.from(actions);
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setAutoReadSpeed(double v) {
+    autoReadSpeed = v.clamp(1.0, 30.0);
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setAutoReadScrollMode(bool v) {
+    autoReadScrollMode = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setAutoWebdavBackup(bool v) {
+    autoWebdavBackup = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setActiveHttpTtsId(String id) {
+    activeHttpTtsId = id.trim();
+    _saveSoon();
+    notifyListeners();
+  }
+
+  /// 一键在日间纸色与夜间纸色之间切换阅读背景。
+  void toggleReaderNight() {
+    final isDark =
+        ThemeData.estimateBrightnessForColor(readerBg.color) == Brightness.dark;
+    if (isDark) {
+      setReaderBgIndex(lightBgIndex >= 0 ? lightBgIndex : 0);
+    } else {
+      lightBgIndex = readerBgIndex;
+      setReaderBgIndex(kReaderBgs.length - 1);
+    }
+  }
 
   // ---- 朗读（TTS） ----
   /// 语速（0.5~3.0）。用户反馈：「倍速能加到 3 倍吗」。
@@ -456,7 +565,19 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           fontSize = (data['fontSize'] as num?)?.toDouble() ?? 18;
           lineHeight = (data['lineHeight'] as num?)?.toDouble() ?? 1.75;
           letterSpacing = (data['letterSpacing'] as num?)?.toDouble() ?? 0;
-          readerMarginH = (data['readerMarginH'] as num?)?.toDouble() ?? 20;
+          final legacyMarginH =
+              ((data['readerMarginH'] as num?)?.toDouble() ?? 20)
+                  .clamp(0, 64)
+                  .toDouble();
+          readerMarginLeft =
+              ((data['readerMarginLeft'] as num?)?.toDouble() ?? legacyMarginH)
+                  .clamp(0, 64)
+                  .toDouble();
+          readerMarginRight =
+              ((data['readerMarginRight'] as num?)?.toDouble() ?? legacyMarginH)
+                  .clamp(0, 64)
+                  .toDouble();
+          readerMarginLinked = data['readerMarginLinked'] as bool? ?? false;
           xrayHighlight = data['xrayHighlight'] as bool? ?? false;
           preferEpubOriginal = data['preferEpubOriginal'] as bool? ?? false;
           pageTurnContinuation = data['pageTurnContinuation'] as bool? ?? false;
@@ -487,6 +608,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
               );
           readerHeaderVisible = data['readerHeaderVisible'] as bool? ?? true;
           readerFooterVisible = data['readerFooterVisible'] as bool? ?? true;
+          readerHideStatusBar = data['readerHideStatusBar'] as bool? ?? true;
           fontFamily = data['fontFamily'] as String? ?? 'LXGWWenKai';
           // v2 迁移：老版本未主动选过字体（空串）时，默认切换到内置霞鹜文楷
           if (fontFamily.isEmpty && ((data['v'] as num?)?.toInt() ?? 0) < 2) {
@@ -569,6 +691,31 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           aiUseLocalModel = data['aiUseLocalModel'] as bool? ?? false;
           aiLocalModelId = data['aiLocalModelId'] as String? ?? '';
           aiCustomModelPath = data['aiCustomModelPath'] as String? ?? '';
+          // v16：Legado 3.0 阅读交互对齐
+          readerBrightnessFollowSystem =
+              data['readerBrightnessFollowSystem'] as bool? ?? true;
+          readerBrightness =
+              ((data['readerBrightness'] as num?)?.toDouble() ?? 0.5).clamp(
+                0.01,
+                1.0,
+              );
+          readerBrightnessGesture =
+              data['readerBrightnessGesture'] as bool? ?? true;
+          readerFontWeightIndex =
+              ((data['readerFontWeightIndex'] as num?)?.toInt() ?? 1).clamp(
+                0,
+                3,
+              );
+          readerOrientation = data['readerOrientation'] as String? ?? 'system';
+          final rawClicks = data['clickActions'];
+          if (rawClicks is List && rawClicks.length == 9) {
+            clickActions = rawClicks.map((e) => e.toString()).toList();
+          }
+          autoReadSpeed = ((data['autoReadSpeed'] as num?)?.toDouble() ?? 6.0)
+              .clamp(1.0, 30.0);
+          autoReadScrollMode = data['autoReadScrollMode'] as bool? ?? false;
+          autoWebdavBackup = data['autoWebdavBackup'] as bool? ?? false;
+          activeHttpTtsId = data['activeHttpTtsId'] as String? ?? '';
         }
       }
     } catch (_) {
@@ -962,6 +1109,8 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     required double paragraphSpacing,
     required double letterSpacing,
     required double readerMarginH,
+    double? readerMarginLeft,
+    double? readerMarginRight,
     required bool paragraphIndent,
     required bool textJustify,
   }) {
@@ -969,7 +1118,12 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     this.lineHeight = lineHeight.clamp(1.0, 2.6).toDouble();
     this.paragraphSpacing = paragraphSpacing.clamp(0, 40).toDouble();
     this.letterSpacing = letterSpacing.clamp(0, 3).toDouble();
-    this.readerMarginH = readerMarginH.clamp(8, 48).toDouble();
+    this.readerMarginLeft = (readerMarginLeft ?? readerMarginH)
+        .clamp(0, 64)
+        .toDouble();
+    this.readerMarginRight = (readerMarginRight ?? readerMarginH)
+        .clamp(0, 64)
+        .toDouble();
     this.paragraphIndent = paragraphIndent;
     this.textJustify = textJustify;
     _saveSoon();
@@ -1021,9 +1175,37 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   }
 
   void setReaderMarginH(double v) {
-    v = v.clamp(8, 48).toDouble();
-    if (readerMarginH == v) return;
-    readerMarginH = v;
+    v = v.clamp(0, 64).toDouble();
+    if (readerMarginLeft == v && readerMarginRight == v) return;
+    readerMarginLeft = v;
+    readerMarginRight = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderMarginLeft(double v) {
+    v = v.clamp(0, 64).toDouble();
+    final nextRight = readerMarginLinked ? v : readerMarginRight;
+    if (readerMarginLeft == v && readerMarginRight == nextRight) return;
+    readerMarginLeft = v;
+    readerMarginRight = nextRight;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderMarginRight(double v) {
+    v = v.clamp(0, 64).toDouble();
+    final nextLeft = readerMarginLinked ? v : readerMarginLeft;
+    if (readerMarginRight == v && readerMarginLeft == nextLeft) return;
+    readerMarginRight = v;
+    readerMarginLeft = nextLeft;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderMarginLinked(bool v) {
+    if (readerMarginLinked == v) return;
+    readerMarginLinked = v;
     _saveSoon();
     notifyListeners();
   }
@@ -1056,6 +1238,13 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   void setReaderFooterVisible(bool v) {
     if (readerFooterVisible == v) return;
     readerFooterVisible = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderHideStatusBar(bool v) {
+    if (readerHideStatusBar == v) return;
+    readerHideStatusBar = v;
     _saveSoon();
     notifyListeners();
   }
@@ -1292,11 +1481,15 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'lineHeight': lineHeight,
         'letterSpacing': letterSpacing,
         'readerMarginH': readerMarginH,
+        'readerMarginLeft': readerMarginLeft,
+        'readerMarginRight': readerMarginRight,
+        'readerMarginLinked': readerMarginLinked,
         'paragraphSpacing': paragraphSpacing,
         'readerPaddingTop': readerPaddingTop,
         'readerPaddingBottom': readerPaddingBottom,
         'readerHeaderVisible': readerHeaderVisible,
         'readerFooterVisible': readerFooterVisible,
+        'readerHideStatusBar': readerHideStatusBar,
         'fontFamily': fontFamily,
         'readerBgIndex': readerBgIndex,
         'lightBgIndex': lightBgIndex,
@@ -1350,6 +1543,16 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'aiUseLocalModel': aiUseLocalModel,
         'aiLocalModelId': aiLocalModelId,
         'aiCustomModelPath': aiCustomModelPath,
+        'readerBrightnessFollowSystem': readerBrightnessFollowSystem,
+        'readerBrightness': readerBrightness,
+        'readerBrightnessGesture': readerBrightnessGesture,
+        'readerFontWeightIndex': readerFontWeightIndex,
+        'readerOrientation': readerOrientation,
+        'clickActions': clickActions,
+        'autoReadSpeed': autoReadSpeed,
+        'autoReadScrollMode': autoReadScrollMode,
+        'autoWebdavBackup': autoWebdavBackup,
+        'activeHttpTtsId': activeHttpTtsId,
       }),
       beforeWrite: () async {
         if (!_credentialsReady) {

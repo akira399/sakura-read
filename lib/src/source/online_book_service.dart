@@ -17,6 +17,7 @@ import '../data/models.dart';
 import 'analyze_rule.dart';
 import 'analyze_url.dart';
 import 'http_client.dart';
+import 'legado_native_engine.dart';
 import 'models.dart';
 import 'webview_engine.dart';
 
@@ -58,6 +59,18 @@ class OnlineBookService {
 
   /// 抓取详情页并解析（含目录；目录为空且有 tocUrl 规则时单独请求）。
   Future<OnlineBookInfo> fetchInfo(BookSource source, String bookUrl) async {
+    if (LegadoNativeEngine.isAvailable) {
+      try {
+        final native = await LegadoNativeEngine.getBookInfo(source, bookUrl);
+        if (native != null &&
+            (native.chapters.isNotEmpty ||
+                (native.name?.isNotEmpty ?? false))) {
+          return native;
+        }
+      } catch (_) {
+        // Fallback to Dart engine below if native call fails unexpectedly
+      }
+    }
     var html = await _getHtml(source, bookUrl);
     final httpCb = _client.asJsAsyncHttpCallback(timeout: _httpTimeout);
     var engine = AnalyzeRule(
@@ -306,8 +319,26 @@ class OnlineBookService {
   /// 取章节正文。
   ///
   /// 书源 `webView=true` 时走隐藏 WebView（可配 `gatewayPath` 网关重写）；
-  /// 否则直接 HTTP 抓取 + ruleContent 解析（普通静态站点）。
-  Future<String> fetchChapterText(BookSource source, String chapterUrl) async {
+  /// 否则优先走原生 Rhino + Jsoup + XPath + JsonPath 引擎（Android 真机）。
+  Future<String> fetchChapterText(
+    BookSource source,
+    String chapterUrl, {
+    String nextChapterUrl = '',
+  }) async {
+    if (LegadoNativeEngine.isAvailable && !_flag(source.extra['webView'])) {
+      try {
+        final nativeText = await LegadoNativeEngine.getContent(
+          source,
+          chapterUrl,
+          nextChapterUrl: nextChapterUrl,
+        );
+        if (nativeText != null && nativeText.trim().isNotEmpty) {
+          return cleanChapterText(nativeText);
+        }
+      } catch (_) {
+        // Fallback to Dart engine below
+      }
+    }
     if (_flag(source.extra['webView'])) {
       final target = webViewChapterUrl(source, chapterUrl);
       final text = await WebViewEngine.instance.fetchRenderedText(

@@ -27,7 +27,8 @@ class _GyroHaloOverlayState extends State<GyroHaloOverlay> {
   static const EventChannel _channel = EventChannel('sakuraread/motion');
 
   StreamSubscription<dynamic>? _sub;
-  Offset _gravity = Offset.zero;
+  final ValueNotifier<Offset> _gravity = ValueNotifier<Offset>(Offset.zero);
+  DateTime _lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -43,6 +44,7 @@ class _GyroHaloOverlayState extends State<GyroHaloOverlay> {
     widget.petStore.removeListener(_syncSensor);
     _sub?.cancel();
     _sub = null;
+    _gravity.dispose();
     super.dispose();
   }
 
@@ -57,11 +59,14 @@ class _GyroHaloOverlayState extends State<GyroHaloOverlay> {
         _sub = _channel.receiveBroadcastStream().listen(
           (event) {
             if (!mounted || event is! List || event.length < 2) return;
+            final now = DateTime.now();
+            if (now.difference(_lastEmit).inMilliseconds < 32) return;
             final gx = (event[0] as num).toDouble().clamp(-1.0, 1.0);
             final gy = (event[1] as num).toDouble().clamp(-1.0, 1.0);
-            if ((gx - _gravity.dx).abs() > 0.004 ||
-                (gy - _gravity.dy).abs() > 0.004) {
-              setState(() => _gravity = Offset(gx, gy));
+            if ((gx - _gravity.value.dx).abs() > 0.012 ||
+                (gy - _gravity.value.dy).abs() > 0.012) {
+              _lastEmit = now;
+              _gravity.value = Offset(gx, gy);
             }
           },
           onError: (Object _) {
@@ -97,19 +102,15 @@ class _GyroHaloOverlayState extends State<GyroHaloOverlay> {
         final intensity = widget.prefs.gyroHaloIntensity.clamp(0.15, 1.0);
         return IgnorePointer(
           child: RepaintBoundary(
-            child: TweenAnimationBuilder<Offset>(
-              tween: Tween<Offset>(end: _gravity),
-              duration: const Duration(milliseconds: 100),
-              curve: Curves.easeOut,
-              builder: (context, smoothGravity, _) => CustomPaint(
-                painter: _GyroHaloPainter(
-                  gravity: smoothGravity,
-                  color: color,
-                  intensity: intensity,
-                  isDark: isDark,
-                ),
-                size: Size.infinite,
+            child: CustomPaint(
+              painter: _GyroHaloPainter(
+                gravity: _gravity,
+                color: color,
+                intensity: intensity,
+                isDark: isDark,
               ),
+              willChange: true,
+              size: Size.infinite,
             ),
           ),
         );
@@ -124,15 +125,16 @@ class _GyroHaloPainter extends CustomPainter {
     required this.color,
     required this.intensity,
     required this.isDark,
-  });
+  }) : super(repaint: gravity);
 
-  final Offset gravity;
+  final ValueNotifier<Offset> gravity;
   final Color color;
   final double intensity;
   final bool isDark;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final g = gravity.value;
     if (size.isEmpty) return;
 
     // 浅色底适当加深一点饱和明度，确保淡粉樱晕等浅色在白底上也一眼可见
@@ -148,8 +150,8 @@ class _GyroHaloPainter extends CustomPainter {
     // 1. 对角斜切微光带（随左右倾斜扫过屏幕）
     final sheenPaint = Paint()
       ..shader = LinearGradient(
-        begin: Alignment(-1.0 + gravity.dx * 0.45, -1.0 + gravity.dy * 0.25),
-        end: Alignment(1.0 + gravity.dx * 0.45, 1.0 + gravity.dy * 0.25),
+        begin: Alignment(-1.0 + g.dx * 0.45, -1.0 + g.dy * 0.25),
+        end: Alignment(1.0 + g.dx * 0.45, 1.0 + g.dy * 0.25),
         colors: [
           haloColor.withValues(alpha: 0),
           haloColor.withValues(alpha: peakAlpha * 0.24),
@@ -160,8 +162,8 @@ class _GyroHaloPainter extends CustomPainter {
     canvas.drawRect(Offset.zero & size, sheenPaint);
 
     // 2. 视差主光斑 + 反向平衡副光斑（明显流动位移）
-    final cx = size.width * (0.5 - gravity.dx * 0.44);
-    final cy = size.height * (0.30 + gravity.dy * 0.34);
+    final cx = size.width * (0.5 - g.dx * 0.44);
+    final cy = size.height * (0.30 + g.dy * 0.34);
     final center = Offset(cx, cy);
     final radius = size.shortestSide * 0.50;
     final primaryPaint = Paint()
@@ -176,8 +178,8 @@ class _GyroHaloPainter extends CustomPainter {
     canvas.drawCircle(center, radius, primaryPaint);
 
     final secondaryCenter = Offset(
-      size.width * (0.5 + gravity.dx * 0.40),
-      size.height * (0.78 - gravity.dy * 0.28),
+      size.width * (0.5 + g.dx * 0.40),
+      size.height * (0.78 - g.dy * 0.28),
     );
     final secondaryRadius = size.shortestSide * 0.40;
     final secondaryPaint = Paint()
@@ -195,7 +197,7 @@ class _GyroHaloPainter extends CustomPainter {
     canvas.drawCircle(secondaryCenter, secondaryRadius, secondaryPaint);
 
     // 3. 屏幕边缘重力流光环带（手机一歪，边框高光就跟着滑转）
-    final sweepAngle = math.atan2(gravity.dy, -gravity.dx) - math.pi / 4;
+    final sweepAngle = math.atan2(g.dy, -g.dx) - math.pi / 4;
     final rimRect = Offset.zero & size;
     final rimRRect = RRect.fromRectAndRadius(
       rimRect,

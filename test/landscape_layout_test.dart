@@ -240,7 +240,7 @@ void main() {
 
     expect(find.byType(ErrorWidget), findsNothing);
     final leftSection = tester.getRect(find.text('书房视觉与排版'));
-    final rightSection = tester.getRect(find.text('书源与阅读记录'));
+    final rightSection = tester.getRect(find.text('书源与规则'));
     expect(leftSection.left, lessThan(rightSection.left));
 
     await tester.tap(find.text('阅读默认排版'));

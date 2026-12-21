@@ -132,6 +132,21 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        resources {
+            excludes += setOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+            )
+            pickFirsts += setOf(
+                "META-INF/*.kotlin_module",
+            )
+        }
     }
 }
 
@@ -183,4 +198,12 @@ flutter {
 // ---------------------------------------------------------------------------
 dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0")
+    // Native Legado 3.0 book source compatibility stack (Rhino + Jsoup + XPath + JsonPath + OkHttp3 + Hutool Crypto + Gson)
+    implementation("org.mozilla:rhino:1.7.15")
+    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("cn.wanghaomiao:JsoupXpath:2.5.3")
+    implementation("com.jayway.jsonpath:json-path:2.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("cn.hutool:hutool-crypto:5.8.22")
+    implementation("com.google.code.gson:gson:2.11.0")
 }

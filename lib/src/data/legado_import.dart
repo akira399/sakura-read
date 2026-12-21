@@ -259,59 +259,131 @@ class LegadoImporter {
     var imported = 0;
     var skipped = 0;
     var failed = 0;
+    var doneCount = 0;
     final failures = <String>[];
 
-    for (var i = 0; i < total; i++) {
-      final target = books[i];
+    final enabledSources = sources.enabled;
+    BookSource? matchOriginSource(String origin) {
+      final clean = origin.trim();
+      if (clean.isEmpty) return null;
+      for (final s in enabledSources) {
+        if (s.bookSourceUrl == clean) return s;
+      }
+      final host = Uri.tryParse(clean)?.host.toLowerCase() ?? '';
+      if (host.isEmpty) return null;
+      for (final s in enabledSources) {
+        if ((Uri.tryParse(s.bookSourceUrl)?.host.toLowerCase() ?? '') == host) {
+          return s;
+        }
+      }
+      return null;
+    }
+
+    var cursor = 0;
+    Future<void> processOne(LegadoBook target) async {
       final key = normalizeSearchText(target.name);
       try {
         if (knownNames.contains(key)) {
           skipped++;
         } else {
-          final candidate = await _bestCandidate(repo, target);
+          // 快速通道：备份里的 origin + bookUrl 在本机书源中有匹配时，免去全量搜书直接绑定
+          final directSource = target.bookUrl.isNotEmpty
+              ? matchOriginSource(target.origin)
+              : null;
+          _Candidate? candidate;
+          if (directSource != null) {
+            candidate = (
+              source: directSource,
+              book: SearchBook(
+                name: target.name,
+                author: target.author,
+                bookUrl: target.bookUrl,
+                intro: target.intro,
+                coverUrl: target.coverUrl,
+              ),
+              bookUrl: target.bookUrl,
+            );
+          } else {
+            candidate = await _bestCandidate(repo, target);
+          }
+
           if (candidate == null) {
             failed++;
             failures.add('《${target.name}》：书源里没搜到对得上的书');
           } else if (shelf.onlineByPath(candidate.bookUrl) != null) {
-            // 书名不一样但正文地址相同（改过名 / 同一个源里的同一本），也算已有。
             skipped++;
           } else {
-            final info = await service.fetchInfo(
-              candidate.source,
-              candidate.bookUrl,
-            );
-            if (info.chapters.isEmpty) {
+            var chapters = <ChapterRef>[];
+            String? infoAuthor;
+            String? infoIntro;
+            String? infoCover;
+            try {
+              final info = await service.fetchInfo(
+                candidate.source,
+                candidate.bookUrl,
+              );
+              chapters = info.chapters;
+              infoAuthor = info.author;
+              infoIntro = info.intro;
+              infoCover = info.coverUrl;
+            } catch (_) {
+              if (directSource == null) rethrow;
+            }
+
+            if (chapters.isEmpty && directSource != null) {
+              // 直接绑定先入架，打开时自动拉取最新目录，避免整批导入超时卡顿
+              final bookId = Book.newId();
+              shelf.addOnline(
+                Book(
+                  id: bookId,
+                  title: target.name,
+                  author: target.author,
+                  format: BookFormat.online,
+                  path: candidate.bookUrl,
+                  sourceUrl: candidate.source.bookSourceUrl,
+                  originName: target.originName,
+                  chapters: const [],
+                  chapterIndex: target.durChapterIndex < 0
+                      ? 0
+                      : target.durChapterIndex,
+                  intro: target.intro,
+                  coverPath: null,
+                  generatedCover: true,
+                ),
+              );
+              knownNames.add(key);
+              imported++;
+            } else if (chapters.isEmpty) {
               failed++;
               failures.add('《${target.name}》：目录是空的，可能这个书源规则失效了');
             } else {
               final chapterIndex = target.durChapterIndex.clamp(
                 0,
-                info.chapters.length - 1,
+                chapters.length - 1,
               );
               final bookId = Book.newId();
               final coverUrl = _firstNonEmpty(
-                info.coverUrl,
+                infoCover,
                 candidate.book.coverUrl,
                 target.coverUrl,
               );
               shelf.addOnline(
                 Book(
                   id: bookId,
-                  // 用备份里的书名：这是用户在自己书架里认识的名字，
-                  // 源站标题常带「最新章节」之类的尾巴。
                   title: target.name,
                   author: _firstNonEmpty(
-                    info.author,
+                    infoAuthor,
                     candidate.book.author,
                     target.author,
                   ),
                   format: BookFormat.online,
                   path: candidate.bookUrl,
                   sourceUrl: candidate.source.bookSourceUrl,
-                  chapters: info.chapters,
+                  originName: target.originName,
+                  chapters: chapters,
                   chapterIndex: chapterIndex,
                   intro: _firstNonEmpty(
-                    info.intro,
+                    infoIntro,
                     candidate.book.intro,
                     target.intro,
                   ),
@@ -325,7 +397,7 @@ class LegadoImporter {
                     final saved = await shelf.downloadOnlineCover(
                       coverUrl,
                       bookId,
-                      refererUrl: candidate.bookUrl,
+                      refererUrl: candidate!.bookUrl,
                     );
                     if (saved != null &&
                         shelf.byId(bookId)?.coverPath == null) {
@@ -347,11 +419,21 @@ class LegadoImporter {
         failed++;
         failures.add('《${target.name}》：${_errorText(e)}');
       } finally {
-        // 放 finally：即使上面某本书抛异常、或走了 continue 的分支，
-        // 进度也一定会往前走一格，页面不会卡在 99%。
-        onProgress?.call(i + 1, total, target.name);
+        doneCount++;
+        onProgress?.call(doneCount, total, target.name);
       }
     }
+
+    final workerCount = total < 4 ? total : 4;
+    await Future.wait(
+      List.generate(workerCount, (_) async {
+        while (true) {
+          final idx = cursor++;
+          if (idx >= total) break;
+          await processOne(books[idx]);
+        }
+      }),
+    );
 
     return LegadoImportResult(
       imported: imported,

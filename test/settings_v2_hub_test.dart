@@ -95,7 +95,7 @@ void main() {
 
     expect(find.text('书房视觉与排版'), findsOneWidget);
     expect(find.text('小樱与 AI 伴读'), findsOneWidget);
-    expect(find.text('书源与阅读记录'), findsOneWidget);
+    expect(find.text('书源与规则'), findsOneWidget);
 
     await tester.tap(find.text('夜间'));
     await tester.pumpAndSettle();
@@ -105,6 +105,13 @@ void main() {
     await tester.tap(find.text('日间'));
     await tester.pumpAndSettle();
     expect(prefs.themeMode, ThemeMode.light);
+
+    await tester.scrollUntilVisible(
+      find.text('订阅与阅读记录'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('订阅与阅读记录'), findsOneWidget);
 
     await tester.pump(const Duration(milliseconds: 500));
   });

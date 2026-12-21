@@ -298,52 +298,103 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!granted) {
       return StoragePermissionPage(onRecheck: _check);
     }
-    return Scaffold(
-      // 底栏要「毛玻璃」观感：正文滚动到栏底下时能被模糊透出来，
-      // 所以主体延伸到栏后面（用户反馈：底栏玻璃没效果、全是透明）。
-      extendBody: true,
-      body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: Theme.of(context).brightness == Brightness.dark
-            ? SystemUiOverlayStyle.light
-            : SystemUiOverlayStyle.dark,
-        child: IndexedStack(
-          index: _index,
-          children: [
-            ShelfPage(
+    final useRail = SakuraLayout.useNavigationRail(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final extendedRail = screenWidth >= 840;
+    final tabsContent = AnnotatedRegion<SystemUiOverlayStyle>(
+      value: Theme.of(context).brightness == Brightness.dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: IndexedStack(
+        index: _index,
+        children: [
+          ShelfPage(
+            store: widget.store,
+            prefs: widget.prefs,
+            sourceStore: widget.sourceStore,
+            statsStore: widget.statsStore,
+          ),
+          // 发现页（原在书架右上角，改到常驻底栏；仅首次切入时挂载，避免冷启动即扫源发请求）
+          if (_mountedTabs.contains(1))
+            DiscoverPage(
+              bookStore: widget.store,
+              prefs: widget.prefs,
+              sourceStore: widget.sourceStore,
+            )
+          else
+            const SizedBox.shrink(),
+          if (_mountedTabs.contains(2))
+            RecentPage(
+              store: widget.store,
+              prefs: widget.prefs,
+              statsStore: widget.statsStore,
+            )
+          else
+            const SizedBox.shrink(),
+          if (_mountedTabs.contains(3))
+            SettingsPage(
               store: widget.store,
               prefs: widget.prefs,
               sourceStore: widget.sourceStore,
               statsStore: widget.statsStore,
+            )
+          else
+            const SizedBox.shrink(),
+        ],
+      ),
+    );
+
+    if (useRail) {
+      final scheme = Theme.of(context).colorScheme;
+      return Scaffold(
+        extendBody: false,
+        body: Row(
+          children: [
+            SafeArea(
+              right: false,
+              child: NavigationRail(
+                selectedIndex: _index,
+                onDestinationSelected: _selectTab,
+                extended: extendedRail,
+                minWidth: 76,
+                minExtendedWidth: 188,
+                labelType: extendedRail
+                    ? NavigationRailLabelType.none
+                    : NavigationRailLabelType.all,
+                destinations: [
+                  for (var i = 0; i < _GuidedNavBar._tabs.length; i++)
+                    NavigationRailDestination(
+                      icon: SakuraNavIcon(
+                        glyph: _GuidedNavBar._tabs[i].$1,
+                        active: false,
+                        color: scheme.onSurfaceVariant,
+                        accentColor: scheme.primary,
+                        size: 24,
+                      ),
+                      selectedIcon: SakuraNavIcon(
+                        glyph: _GuidedNavBar._tabs[i].$1,
+                        active: true,
+                        color: scheme.onSecondaryContainer,
+                        accentColor: scheme.primary,
+                        size: 24,
+                      ),
+                      label: Text(_GuidedNavBar._tabs[i].$2),
+                    ),
+                ],
+              ),
             ),
-            // 发现页（原在书架右上角，改到常驻底栏；仅首次切入时挂载，避免冷启动即扫源发请求）
-            if (_mountedTabs.contains(1))
-              DiscoverPage(
-                bookStore: widget.store,
-                prefs: widget.prefs,
-                sourceStore: widget.sourceStore,
-              )
-            else
-              const SizedBox.shrink(),
-            if (_mountedTabs.contains(2))
-              RecentPage(
-                store: widget.store,
-                prefs: widget.prefs,
-                statsStore: widget.statsStore,
-              )
-            else
-              const SizedBox.shrink(),
-            if (_mountedTabs.contains(3))
-              SettingsPage(
-                store: widget.store,
-                prefs: widget.prefs,
-                sourceStore: widget.sourceStore,
-                statsStore: widget.statsStore,
-              )
-            else
-              const SizedBox.shrink(),
+            const VerticalDivider(width: 1, thickness: 1),
+            Expanded(child: tabsContent),
           ],
         ),
-      ),
+      );
+    }
+
+    return Scaffold(
+      // 底栏要「毛玻璃」观感：正文滚动到栏底下时能被模糊透出来，
+      // 所以主体延伸到栏后面（用户反馈：底栏玻璃没效果、全是透明）。
+      extendBody: true,
+      body: tabsContent,
       bottomNavigationBar: AnimatedBuilder(
         animation: widget.prefs,
         builder: (context, _) => _GuidedNavBar(
@@ -408,7 +459,7 @@ class _GuidedNavBar extends StatelessWidget {
     final shortLandscape = SakuraLayout.isShortLandscape(context);
 
     final row = SizedBox(
-      height: shortLandscape ? 54 : 62,
+      height: shortLandscape ? 58 : 68,
       child: Row(
         children: [
           for (var i = 0; i < _tabs.length; i++)
@@ -418,7 +469,7 @@ class _GuidedNavBar extends StatelessWidget {
                 label: _tabs[i].$2,
                 selected: index == i,
                 accent: isAnime ? const Color(0xFF38BDF8) : accent,
-                inactiveColor: sakura.inkSecondary,
+                inactiveColor: Theme.of(context).colorScheme.onSurfaceVariant,
                 isAnime: isAnime,
                 onTap: () => onSelect(i),
               ),
@@ -511,7 +562,7 @@ class _GuidedNavBar extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(999),
                 child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -542,6 +593,28 @@ class _GuidedNavBar extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (visualStyle == VisualStylePreset.pureMinimal) {
+      final scheme = Theme.of(context).colorScheme;
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainer,
+          border: Border(
+            top: BorderSide(color: scheme.outlineVariant, width: 1),
+          ),
+        ),
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomPad),
+          child: Center(
+            heightFactor: 1.0,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: dockMaxWidth),
+              child: guidedRow,
             ),
           ),
         ),
@@ -584,46 +657,57 @@ class _DockNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
+    final labelStyle = Theme.of(context).textTheme.labelMedium;
+    final activeIconColor = isAnime
+        ? const Color(0xFF0F172A)
+        : scheme.onSecondaryContainer;
     final activeTextColor = isAnime
         ? const Color(0xFF0F172A)
-        : (isDark ? Colors.white : const Color(0xFF241B25));
+        : scheme.onSurface;
+    final indicatorColor = isAnime
+        ? const Color(0xFF38BDF8)
+        : scheme.secondaryContainer;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Center(
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected
-                ? (isAnime
-                      ? const Color(0xFF38BDF8)
-                      : accent.withValues(alpha: isDark ? 0.22 : 0.14))
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(isAnime ? 10 : 999),
-          ),
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SakuraNavIcon(
-                glyph: glyph,
-                active: selected,
-                color: selected ? activeTextColor : inactiveColor,
-                accentColor: isAnime ? const Color(0xFFEC4899) : accent,
-                size: 22,
+              // MD3 标准 64×32dp 胶囊指示器（仅保留图标单层胶囊态，无外层整格大高亮框）
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: SakuraCurves.emphasized,
+                width: selected ? 64 : 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: selected ? indicatorColor : Colors.transparent,
+                  borderRadius: BorderRadius.circular(isAnime ? 10 : 999),
+                ),
+                alignment: Alignment.center,
+                child: SakuraNavIcon(
+                  glyph: glyph,
+                  active: selected,
+                  color: selected ? activeIconColor : inactiveColor,
+                  accentColor: isAnime ? const Color(0xFFEC4899) : accent,
+                  size: 22,
+                ),
               ),
-              const SizedBox(height: 2.5),
+              const SizedBox(height: 3),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  height: 1.1,
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                style: (labelStyle ?? const TextStyle(fontSize: 12)).copyWith(
+                  fontSize: 12,
+                  height: 1.15,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? activeTextColor : inactiveColor,
                 ),
               ),
@@ -651,7 +735,7 @@ class _GlassBar extends StatelessWidget {
     final sakura = context.sakura;
     return ClipRect(
       child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: sakura.glassFill,

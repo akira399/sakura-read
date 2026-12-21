@@ -385,6 +385,7 @@ Future<void> showBookAnnotationsSheet(
   required Book book,
   required ReaderAnnotationStore store,
   required void Function(int chapterIndex, int offset) onJump,
+  VoidCallback? onExportImport,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -419,6 +420,16 @@ Future<void> showBookAnnotationsSheet(
                           ),
                         ),
                       ),
+                      if (onExportImport != null)
+                        IconButton(
+                          tooltip: '导入 / 导出笔记',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () {
+                            Navigator.of(sheetCtx).pop();
+                            onExportImport();
+                          },
+                          icon: const Icon(Icons.ios_share_rounded, size: 19),
+                        ),
                       IconButton(
                         onPressed: () => Navigator.of(sheetCtx).pop(),
                         icon: const Icon(Icons.close_rounded, size: 20),

@@ -10,6 +10,8 @@ import 'package:http/http.dart' as http;
 import '../core/database/legacy_migrator.dart';
 import '../core/database/sakura_database.dart';
 import '../platform/native_bridge.dart';
+import '../source/online_book_service.dart';
+import '../source/source_store.dart';
 import 'ebook_parser.dart';
 import 'epub_parser.dart';
 import 'file_scan.dart';
@@ -32,6 +34,9 @@ class ImportResult {
 /// 书架数据：SQLite 持久化（无数据库实例时回落 JSON）+ 导入 + 阅读进度。
 class BookStore extends ChangeNotifier with ReliablePersistence {
   BookStore({this._dirsOverride, this.database});
+
+  /// 进程内共享实例（供备份恢复等独立模块热更新活书架）。
+  static BookStore? shared;
 
   final AppDirs? _dirsOverride;
   SakuraDatabase? database;
@@ -65,6 +70,7 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       Directory('${chapterCacheRoot.path}/$bookId');
 
   Future<void> load() async {
+    if (_dirsOverride == null) shared = this;
     _isLoading = true;
     try {
       _dirs = _dirsOverride ?? await NativeBridge.appDirs();
@@ -106,6 +112,73 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       if (b.id == id) return b;
     }
     return null;
+  }
+
+  /// 持久化单本书籍的最新属性与章节（供阅读页切换选项、目录重切、更新检查等调用）。
+  Future<void> saveBook(Book book, {bool replaceChapters = true}) async {
+    final idx = _books.indexWhere((b) => b.id == book.id);
+    if (idx >= 0) {
+      _books[idx] = book;
+    } else {
+      _books.add(book);
+    }
+    notifyListeners();
+    final db = database;
+    if (db != null) {
+      _dbQueue = _dbQueue
+          .then((_) => db.upsertBook(book, replaceChapters: replaceChapters))
+          .catchError((Object _) {});
+      await _dbQueue;
+    } else {
+      _saveSoon();
+    }
+  }
+
+  /// 并发检查全部在线书籍的新章节更新（最多 4 并发）。
+  Future<int> checkAllOnlineUpdates(SourceStore sources) async {
+    final onlineBooks = _books
+        .where(
+          (b) =>
+              b.format == BookFormat.online &&
+              (b.sourceUrl?.isNotEmpty ?? false),
+        )
+        .toList();
+    if (onlineBooks.isEmpty) return 0;
+    final svc = OnlineBookService();
+    var updatedBooks = 0;
+    var nextIdx = 0;
+
+    Future<void> worker() async {
+      while (true) {
+        final i = nextIdx++;
+        if (i >= onlineBooks.length) return;
+        final book = onlineBooks[i];
+        final src = sources.byUrl(book.sourceUrl!);
+        if (src == null) continue;
+        try {
+          final info = await svc.fetchInfo(src, book.path);
+          if (info.chapters.length > book.chapterCount) {
+            final added = info.chapters.length - book.chapterCount;
+            book.chapters
+              ..clear()
+              ..addAll(info.chapters);
+            book.storedChapterCount = info.chapters.length;
+            book.unreadCount += added;
+            book.latestChapterTitle = info.chapters.last.title;
+            await saveBook(book);
+            updatedBooks++;
+          }
+        } catch (_) {}
+      }
+    }
+
+    try {
+      final n = onlineBooks.length < 4 ? onlineBooks.length : 4;
+      await Future.wait(List.generate(n, (_) => worker()));
+    } finally {
+      svc.dispose();
+    }
+    return updatedBooks;
   }
 
   final Map<String, Future<void>> _chapterLoads = {};

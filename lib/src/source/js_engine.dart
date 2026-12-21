@@ -15,6 +15,11 @@ import 'package:html/dom.dart' as dom;
 import 'package:quickjs_engine/quickjs_engine.dart';
 import 'package:xml/xml.dart' as xml;
 
+import '../data/chinese_converter.dart';
+
+/// 进程内 JS `cache.*` 内存缓存。
+final Map<String, Object?> _jsGlobalCache = <String, Object?>{};
+
 /// 同步 HTTP 请求结果（供 `java.ajax` / `java.get` / `java.post` 桥接）。
 class JsHttpResult {
   const JsHttpResult({
@@ -460,6 +465,48 @@ class LegadoJsEngine {
         return md5Encode16(argStr(0));
       case 'hexDecodeToString':
         return hexDecodeToString(argStr(0));
+      case 'hexEncodeToString':
+        return utf8
+            .encode(argStr(0))
+            .map((b) => b.toRadixString(16).padLeft(2, '0'))
+            .join();
+      case 'decodeURI':
+        try {
+          return Uri.decodeComponent(argStr(0));
+        } catch (_) {
+          return argStr(0);
+        }
+      case 'timeFormat':
+        final ms = (args.isNotEmpty && args[0] is num)
+            ? (args[0] as num).toInt()
+            : int.tryParse(argStr(0)) ?? 0;
+        final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+        String two(int n) => n.toString().padLeft(2, '0');
+        return '${dt.year}/${two(dt.month)}/${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+      case 'htmlFormat':
+        return argStr(0)
+            .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'</p>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'<[^>]+>'), '')
+            .replaceAll('&nbsp;', ' ')
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&')
+            .replaceAll('&quot;', '"')
+            .trim();
+      case 't2s':
+        return ChineseConverter.convert(argStr(0), 't2s');
+      case 's2t':
+        return ChineseConverter.convert(argStr(0), 's2t');
+      case 'cachePut':
+        final k = argStr(0);
+        _jsGlobalCache[k] = args.length > 1 ? args[1] : '';
+        return _jsGlobalCache[k];
+      case 'cacheGet':
+        return _jsGlobalCache[argStr(0)];
+      case 'cacheDelete':
+        _jsGlobalCache.remove(argStr(0));
+        return null;
       case 'encodeURI':
         return encodeUriWithCharset(argStr(0), argStr(1));
       case 'getString':
@@ -944,6 +991,18 @@ class LegadoJsEngine {
         if (targetExpr == 'cookie') {
           return _fallbackCookieCall(ctx, method, evalArgs);
         }
+        if (targetExpr == 'cache') {
+          if (method == 'put' || method == 'putMemory') {
+            return _dispatchHostOp(ctx, 'cachePut', evalArgs);
+          }
+          if (method == 'get' || method == 'getFromMemory') {
+            return _dispatchHostOp(ctx, 'cacheGet', evalArgs);
+          }
+          if (method == 'delete' || method == 'deleteMemory') {
+            return _dispatchHostOp(ctx, 'cacheDelete', evalArgs);
+          }
+          return null;
+        }
         if (targetExpr == 'console') {
           if (method == 'log' || method == 'warn' || method == 'error') {
             ctx.logs.add(evalArgs.map((e) => e?.toString() ?? '').join(' '));
@@ -1042,6 +1101,18 @@ class LegadoJsEngine {
         return _dispatchHostOp(ctx, 'md5Encode16', args);
       case 'hexDecodeToString':
         return _dispatchHostOp(ctx, 'hexDecodeToString', args);
+      case 'hexEncodeToString':
+        return _dispatchHostOp(ctx, 'hexEncodeToString', args);
+      case 'decodeURI':
+        return _dispatchHostOp(ctx, 'decodeURI', args);
+      case 'timeFormat':
+        return _dispatchHostOp(ctx, 'timeFormat', args);
+      case 'htmlFormat':
+        return _dispatchHostOp(ctx, 'htmlFormat', args);
+      case 't2s':
+        return _dispatchHostOp(ctx, 't2s', args);
+      case 's2t':
+        return _dispatchHostOp(ctx, 's2t', args);
       case 'getString':
         return _dispatchHostOp(ctx, 'getString', args);
       case 'getElements':
@@ -1403,6 +1474,12 @@ class LegadoJsEngine {
       md5Encode: function(s) { return __hostCall('md5Encode', [s == null ? '' : String(s)]); },
       md5Encode16: function(s) { return __hostCall('md5Encode16', [s == null ? '' : String(s)]); },
       hexDecodeToString: function(s) { return __hostCall('hexDecodeToString', [s == null ? '' : String(s)]); },
+      hexEncodeToString: function(s) { return __hostCall('hexEncodeToString', [s == null ? '' : String(s)]); },
+      decodeURI: function(s) { return __hostCall('decodeURI', [s == null ? '' : String(s)]); },
+      timeFormat: function(ms) { return __hostCall('timeFormat', [Number(ms || 0)]); },
+      htmlFormat: function(s) { return __hostCall('htmlFormat', [s == null ? '' : String(s)]); },
+      t2s: function(s) { return __hostCall('t2s', [s == null ? '' : String(s)]); },
+      s2t: function(s) { return __hostCall('s2t', [s == null ? '' : String(s)]); },
       encodeURI: function(s, enc) { return __hostCall('encodeURI', [s == null ? '' : String(s), enc == null ? 'utf-8' : String(enc)]); },
       getString: function(rule) { return __hostCall('getString', [rule == null ? '' : String(rule)]); },
       getElements: function(rule) { return __wrapElements(__hostCall('getElements', [rule == null ? '' : String(rule)])); },
@@ -1423,6 +1500,15 @@ class LegadoJsEngine {
       getCookie: function(url) { return __hostCall('cookieGet', [url == null ? '' : String(url)]); },
       setCookie: function(url, c) { return __hostCall('cookieSet', [url == null ? '' : String(url), c == null ? '' : String(c)]); },
       removeCookie: function(url) { return __hostCall('cookieRemove', [url == null ? '' : String(url)]); }
+    };
+
+    var cache = {
+      put: function(k, v) { return __hostCall('cachePut', [String(k || ''), v]); },
+      get: function(k) { return __hostCall('cacheGet', [String(k || '')]); },
+      delete: function(k) { return __hostCall('cacheDelete', [String(k || '')]); },
+      putMemory: function(k, v) { return __hostCall('cachePut', [String(k || ''), v]); },
+      getFromMemory: function(k) { return __hostCall('cacheGet', [String(k || '')]); },
+      deleteMemory: function(k) { return __hostCall('cacheDelete', [String(k || '')]); }
     };
 
     var console = {

@@ -96,7 +96,9 @@ class _LiveSakuraPetState extends State<LiveSakuraPet>
   @override
   void didUpdateWidget(covariant LiveSakuraPet oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.motionEnabled != widget.motionEnabled) {
+    if (oldWidget.motionEnabled != widget.motionEnabled ||
+        oldWidget.mood != widget.mood ||
+        oldWidget.showSparkles != widget.showSparkles) {
       _syncControllers();
     }
     if ((oldWidget.mood != widget.mood ||
@@ -114,7 +116,12 @@ class _LiveSakuraPetState extends State<LiveSakuraPet>
   void _syncControllers() {
     if (_animate) {
       if (!_breath.isAnimating) _breath.repeat(reverse: true);
-      if (!_accent.isAnimating) _accent.repeat();
+      final needAccent = widget.showSparkles || widget.mood != PetLiveMood.idle;
+      if (needAccent) {
+        if (!_accent.isAnimating) _accent.repeat();
+      } else {
+        _accent.stop();
+      }
     } else {
       _breath.stop();
       _accent.stop();
@@ -264,13 +271,15 @@ class _LiveSakuraPetState extends State<LiveSakuraPet>
     if (!_animate ||
         !widget.showSparkles ||
         Platform.environment['FLUTTER_TEST'] == 'true') {
-      return animatedPet;
+      return RepaintBoundary(child: animatedPet);
     }
-    return animatedPet.animate().scale(
-      begin: const Offset(0.96, 0.96),
-      end: const Offset(1.04, 1.04),
-      duration: 240.ms,
-      curve: Curves.easeOutBack,
+    return RepaintBoundary(
+      child: animatedPet.animate().scale(
+        begin: const Offset(0.96, 0.96),
+        end: const Offset(1.04, 1.04),
+        duration: 240.ms,
+        curve: Curves.easeOutBack,
+      ),
     );
   }
 }

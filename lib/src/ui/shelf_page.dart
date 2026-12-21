@@ -188,32 +188,119 @@ class _ShelfPageState extends State<ShelfPage> {
             ambientAura: prefs.ambientCoverAura,
             showPetals: prefs.shelfSakuraPetals,
             activeBook: activeBook,
-            child: CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: ShelfHeader(
-                    greeting: _headerLine,
-                    bookCount: books.length,
-                    visualStyle: prefs.visualStyle,
-                    activeBook: activeBook,
-                    onAiTap: () => Navigator.of(context).push(
-                      SakuraPageRoute(
-                        slideHorizontal: true,
-                        builder: (_) => AiChatPage(
-                          store: widget.store,
-                          prefs: widget.prefs,
-                          statsStore: widget.statsStore,
+            child: RefreshIndicator(
+              onRefresh: () async {
+                final updated = await widget.store.checkAllOnlineUpdates(
+                  widget.sourceStore,
+                );
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      updated > 0 ? '已检测到 $updated 本在线书更新' : '书架在线书已是最新',
+                    ),
+                  ),
+                );
+              },
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: ShelfHeader(
+                      greeting: _headerLine,
+                      bookCount: books.length,
+                      visualStyle: prefs.visualStyle,
+                      activeBook: activeBook,
+                      onAiTap: () => Navigator.of(context).push(
+                        SakuraPageRoute(
+                          slideHorizontal: true,
+                          builder: (_) => AiChatPage(
+                            store: widget.store,
+                            prefs: widget.prefs,
+                            statsStore: widget.statsStore,
+                          ),
+                        ),
+                      ),
+                      onSearchTap: () => _openSearch(context),
+                      onArrangeTap: _showArrangeSheet,
+                      onManageTap: _openManage,
+                    ),
+                  ),
+                  if (continueBook != null &&
+                      !isIsometric &&
+                      !(singleBookSpotlight && isWide))
+                    SliverToBoxAdapter(
+                      child: Center(
+                        heightFactor: 1.0,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth:
+                                SakuraLayout.contentMaxWidth +
+                                hInsets.horizontal,
+                          ),
+                          child: isWide
+                              ? Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    hInsets.left,
+                                    shortLandscape ? 8 : 14,
+                                    hInsets.right,
+                                    4,
+                                  ),
+                                  child: IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Expanded(
+                                          flex: 13,
+                                          child: ContinueReadingCard(
+                                            book: continueBook,
+                                            visualStyle: prefs.visualStyle,
+                                            plankStyle: prefs.shelfPlankStyle,
+                                            silkBookmarkAndStamp:
+                                                prefs.silkBookmarkAndStamp,
+                                            compact: shortLandscape,
+                                            margin: EdgeInsets.zero,
+                                            onContinue: () =>
+                                                _continueReading(continueBook),
+                                            onOpenDetail: () =>
+                                                _openDetail(continueBook),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          flex: 9,
+                                          child: _buildShelfActionCard(
+                                            context,
+                                            title:
+                                                '藏书 ${allBooks.length} 本 · 已读完 $finishedCount 本',
+                                            subtitle: '导入本地 TXT / EPUB 或通过阅读 3.0 在线淘书',
+                                            compact: shortLandscape,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              : ContinueReadingCard(
+                                  book: continueBook,
+                                  visualStyle: prefs.visualStyle,
+                                  plankStyle: prefs.shelfPlankStyle,
+                                  silkBookmarkAndStamp:
+                                      prefs.silkBookmarkAndStamp,
+                                  margin: EdgeInsets.fromLTRB(
+                                    hInsets.left,
+                                    14,
+                                    hInsets.right,
+                                    4,
+                                  ),
+                                  onContinue: () =>
+                                      _continueReading(continueBook),
+                                  onOpenDetail: () => _openDetail(continueBook),
+                                ),
                         ),
                       ),
                     ),
-                    onSearchTap: () => _openSearch(context),
-                    onArrangeTap: _showArrangeSheet,
-                    onManageTap: _openManage,
-                  ),
-                ),
-                if (continueBook != null &&
-                    !isIsometric &&
-                    !(singleBookSpotlight && isWide))
                   SliverToBoxAdapter(
                     child: Center(
                       heightFactor: 1.0,
@@ -222,218 +309,148 @@ class _ShelfPageState extends State<ShelfPage> {
                           maxWidth:
                               SakuraLayout.contentMaxWidth + hInsets.horizontal,
                         ),
-                        child: isWide
-                            ? Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  hInsets.left,
-                                  shortLandscape ? 8 : 14,
-                                  hInsets.right,
-                                  4,
-                                ),
-                                child: IntrinsicHeight(
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      Expanded(
-                                        flex: 13,
-                                        child: ContinueReadingCard(
-                                          book: continueBook,
-                                          visualStyle: prefs.visualStyle,
-                                          plankStyle: prefs.shelfPlankStyle,
-                                          silkBookmarkAndStamp:
-                                              prefs.silkBookmarkAndStamp,
-                                          compact: shortLandscape,
-                                          margin: EdgeInsets.zero,
-                                          onContinue: () =>
-                                              _continueReading(continueBook),
-                                          onOpenDetail: () =>
-                                              _openDetail(continueBook),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 14),
-                                      Expanded(
-                                        flex: 9,
-                                        child: _buildShelfActionCard(
-                                          context,
-                                          title:
-                                              '藏书 ${allBooks.length} 本 · 已读完 $finishedCount 本',
-                                          subtitle:
-                                              '导入本地 TXT / EPUB 或通过阅读 3.0 在线淘书',
-                                          compact: shortLandscape,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              )
-                            : ContinueReadingCard(
-                                book: continueBook,
-                                visualStyle: prefs.visualStyle,
-                                plankStyle: prefs.shelfPlankStyle,
-                                silkBookmarkAndStamp:
-                                    prefs.silkBookmarkAndStamp,
-                                margin: EdgeInsets.fromLTRB(
-                                  hInsets.left,
-                                  14,
-                                  hInsets.right,
-                                  4,
-                                ),
-                                onContinue: () =>
-                                    _continueReading(continueBook),
-                                onOpenDetail: () => _openDetail(continueBook),
-                              ),
-                      ),
-                    ),
-                  ),
-                SliverToBoxAdapter(
-                  child: Center(
-                    heightFactor: 1.0,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth:
-                            SakuraLayout.contentMaxWidth + hInsets.horizontal,
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          left: max(0.0, hInsets.left - 16),
-                          right: max(0.0, hInsets.right - 16),
-                        ),
-                        child: ShelfGroupBar(
-                          allBooks: allBooks,
-                          selectedGroup: _groupFilter,
-                          visualStyle: prefs.visualStyle,
-                          onSelectGroup: (group) =>
-                              setState(() => _groupFilter = group),
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: max(0.0, hInsets.left - 16),
+                            right: max(0.0, hInsets.right - 16),
+                          ),
+                          child: ShelfGroupBar(
+                            allBooks: allBooks,
+                            selectedGroup: _groupFilter,
+                            visualStyle: prefs.visualStyle,
+                            onSelectGroup: (group) =>
+                                setState(() => _groupFilter = group),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                if (books.isEmpty)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: widget.store.isLoading
-                        ? const SizedBox.shrink()
-                        : _buildEmpty(context),
-                  )
-                else ...[
-                  if (isIsometric)
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        sliverHPadLeft,
-                        shortLandscape ? 8 : 12,
-                        sliverHPadRight,
-                        0,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: SakuraIsometricShelf(
-                          books: books,
-                          visualStyle: prefs.visualStyle,
-                          sortLabel: prefs.shelfSort.label,
-                          onOpenDetail: _openDetail,
-                          onContinueReading: _continueReading,
-                          onMenu: _showBookMenu,
-                          onArrangeTap: _showArrangeSheet,
+                  if (books.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: widget.store.isLoading
+                          ? const SizedBox.shrink()
+                          : _buildEmpty(context),
+                    )
+                  else ...[
+                    if (isIsometric)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          sliverHPadLeft,
+                          shortLandscape ? 8 : 12,
+                          sliverHPadRight,
+                          0,
+                        ),
+                        sliver: SliverToBoxAdapter(
+                          child: SakuraIsometricShelf(
+                            books: books,
+                            visualStyle: prefs.visualStyle,
+                            sortLabel: prefs.shelfSort.label,
+                            onOpenDetail: _openDetail,
+                            onContinueReading: _continueReading,
+                            onMenu: _showBookMenu,
+                            onArrangeTap: _showArrangeSheet,
+                          ),
                         ),
                       ),
-                    ),
-                  if (singleBookSpotlight && isWide)
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        sliverHPadLeft,
-                        shortLandscape ? 8 : 14,
-                        sliverHPadRight,
-                        bottomClearance,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            IntrinsicHeight(
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Expanded(
-                                    flex: 11,
-                                    child: ContinueReadingCard(
-                                      book: continueBook,
-                                      visualStyle: prefs.visualStyle,
-                                      plankStyle: prefs.shelfPlankStyle,
-                                      silkBookmarkAndStamp:
-                                          prefs.silkBookmarkAndStamp,
-                                      compact: shortLandscape,
-                                      margin: EdgeInsets.zero,
-                                      onContinue: () =>
-                                          _continueReading(continueBook),
-                                      onOpenDetail: () =>
-                                          _openDetail(continueBook),
+                    if (singleBookSpotlight && isWide)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          sliverHPadLeft,
+                          shortLandscape ? 8 : 14,
+                          sliverHPadRight,
+                          bottomClearance,
+                        ),
+                        sliver: SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              IntrinsicHeight(
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      flex: 11,
+                                      child: ContinueReadingCard(
+                                        book: continueBook,
+                                        visualStyle: prefs.visualStyle,
+                                        plankStyle: prefs.shelfPlankStyle,
+                                        silkBookmarkAndStamp:
+                                            prefs.silkBookmarkAndStamp,
+                                        compact: shortLandscape,
+                                        margin: EdgeInsets.zero,
+                                        onContinue: () =>
+                                            _continueReading(continueBook),
+                                        onOpenDetail: () =>
+                                            _openDetail(continueBook),
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    flex: 10,
-                                    child: _buildShelfActionCard(
-                                      context,
-                                      title: '书架还有充裕的藏书空间',
-                                      subtitle:
-                                          '导入本地 TXT / EPUB，或通过阅读 3.0 书源在线淘书',
-                                      compact: shortLandscape,
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      flex: 10,
+                                      child: _buildShelfActionCard(
+                                        context,
+                                        title: '书架还有充裕的藏书空间',
+                                        subtitle:
+                                            '导入本地 TXT / EPUB，或通过阅读 3.0 书源在线淘书',
+                                        compact: shortLandscape,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            if (hasPlank) ...[
-                              const SizedBox(height: 10),
-                              ShelfPlank(style: prefs.shelfPlankStyle),
+                              if (hasPlank) ...[
+                                const SizedBox(height: 10),
+                                ShelfPlank(style: prefs.shelfPlankStyle),
+                              ],
                             ],
-                          ],
+                          ),
+                        ),
+                      )
+                    else if (singleBookSpotlight)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          sliverHPadLeft,
+                          14,
+                          sliverHPadRight,
+                          bottomClearance,
+                        ),
+                        sliver: SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (hasPlank) ...[
+                                ShelfPlank(style: prefs.shelfPlankStyle),
+                                const SizedBox(height: 16),
+                              ],
+                              _buildShelfActionCard(
+                                context,
+                                title: '书架还有充裕的藏书空间',
+                                subtitle: '导入本地 TXT / EPUB，或通过阅读 3.0 书源在线淘书',
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          sliverHPadLeft,
+                          shortLandscape ? 8 : 12,
+                          sliverHPadRight,
+                          bottomClearance,
+                        ),
+                        sliver: _buildBooksSliver(
+                          books,
+                          availWidth: contentAvailWidth,
+                          isWide: isWide,
+                          shortLandscape: shortLandscape,
                         ),
                       ),
-                    )
-                  else if (singleBookSpotlight)
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        sliverHPadLeft,
-                        14,
-                        sliverHPadRight,
-                        bottomClearance,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (hasPlank) ...[
-                              ShelfPlank(style: prefs.shelfPlankStyle),
-                              const SizedBox(height: 16),
-                            ],
-                            _buildShelfActionCard(
-                              context,
-                              title: '书架还有充裕的藏书空间',
-                              subtitle: '导入本地 TXT / EPUB，或通过阅读 3.0 书源在线淘书',
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        sliverHPadLeft,
-                        shortLandscape ? 8 : 12,
-                        sliverHPadRight,
-                        bottomClearance,
-                      ),
-                      sliver: _buildBooksSliver(
-                        books,
-                        availWidth: contentAvailWidth,
-                        isWide: isWide,
-                        shortLandscape: shortLandscape,
-                      ),
-                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         );

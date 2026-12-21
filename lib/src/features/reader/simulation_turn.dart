@@ -20,6 +20,7 @@ class SimulationTurnView extends StatefulWidget {
     required this.onBeyondPrev,
     required this.onToggleBars,
     this.onLongPress,
+    this.onLongPressAt,
   });
 
   final int itemCount;
@@ -32,6 +33,7 @@ class SimulationTurnView extends StatefulWidget {
   final VoidCallback onBeyondPrev;
   final VoidCallback onToggleBars;
   final VoidCallback? onLongPress;
+  final ValueChanged<Offset>? onLongPressAt;
 
   @override
   State<SimulationTurnView> createState() => SimulationTurnViewState();
@@ -170,7 +172,16 @@ class SimulationTurnViewState extends State<SimulationTurnView> {
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             onTapUp: (details) => _onTapUp(details, size),
-            onLongPress: widget.onLongPress,
+            onLongPressStart:
+                (widget.onLongPressAt != null || widget.onLongPress != null)
+                ? (details) {
+                    if (widget.onLongPressAt != null) {
+                      widget.onLongPressAt!(details.localPosition);
+                    } else {
+                      widget.onLongPress?.call();
+                    }
+                  }
+                : null,
             child: PageCurlView(
               controller: _controller,
               itemCount: widget.itemCount,

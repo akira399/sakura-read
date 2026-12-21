@@ -31,7 +31,7 @@ class SakuraDatabase {
     final db = await dbFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 3,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
           await db.execute('PRAGMA busy_timeout = 5000');
@@ -45,6 +45,16 @@ class SakuraDatabase {
         },
         onCreate: (db, version) async {
           await _createSchema(db);
+          await _createV2Tables(db);
+          await _createV3Tables(db);
+        },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await _upgradeToV2(db);
+          }
+          if (oldVersion < 3) {
+            await _createV3Tables(db);
+          }
         },
       ),
     );
@@ -71,6 +81,18 @@ class SakuraDatabase {
         finished INTEGER NOT NULL DEFAULT 0,
         book_group TEXT NOT NULL DEFAULT '',
         pinned INTEGER NOT NULL DEFAULT 0,
+        origin_name TEXT NOT NULL DEFAULT '',
+        toc_url TEXT NOT NULL DEFAULT '',
+        latest_chapter_title TEXT NOT NULL DEFAULT '',
+        unread_count INTEGER NOT NULL DEFAULT 0,
+        book_type INTEGER NOT NULL DEFAULT 0,
+        toc_regex TEXT NOT NULL DEFAULT '',
+        charset TEXT NOT NULL DEFAULT '',
+        use_replace INTEGER NOT NULL DEFAULT 1,
+        del_same_title INTEGER NOT NULL DEFAULT 0,
+        re_segment INTEGER NOT NULL DEFAULT 0,
+        reverse_content INTEGER NOT NULL DEFAULT 0,
+        manga_mode INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       )
     ''');
@@ -121,7 +143,12 @@ class SakuraDatabase {
         is_regex INTEGER NOT NULL DEFAULT 1,
         scope TEXT NOT NULL DEFAULT '',
         enabled INTEGER NOT NULL DEFAULT 1,
-        sort_order INTEGER NOT NULL DEFAULT 0
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        scope_title INTEGER NOT NULL DEFAULT 0,
+        scope_content INTEGER NOT NULL DEFAULT 1,
+        exclude_scope TEXT NOT NULL DEFAULT '',
+        rule_group TEXT NOT NULL DEFAULT '',
+        timeout_ms INTEGER NOT NULL DEFAULT 3000
       )
     ''');
 
@@ -142,6 +169,178 @@ class SakuraDatabase {
         value TEXT NOT NULL
       )
     ''');
+  }
+
+  static Future<void> _createV2Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS txt_toc_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        example TEXT NOT NULL DEFAULT '',
+        serial_number INTEGER NOT NULL DEFAULT 0,
+        enable INTEGER NOT NULL DEFAULT 1
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS dict_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url_rule TEXT NOT NULL,
+        show_rule TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        sort_number INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS rss_sources (
+        source_url TEXT PRIMARY KEY,
+        source_name TEXT NOT NULL,
+        source_icon TEXT NOT NULL DEFAULT '',
+        source_group TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        custom_order INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS rss_stars (
+        origin TEXT NOT NULL,
+        link TEXT NOT NULL,
+        title TEXT NOT NULL,
+        pub_date TEXT NOT NULL DEFAULT '',
+        image TEXT NOT NULL DEFAULT '',
+        group_name TEXT NOT NULL DEFAULT '默认',
+        star_time INTEGER NOT NULL,
+        PRIMARY KEY(origin, link)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS http_tts_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        content_type TEXT NOT NULL DEFAULT 'audio/mpeg',
+        concurrent_rate TEXT NOT NULL DEFAULT '',
+        header TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS book_groups (
+        group_id INTEGER PRIMARY KEY,
+        group_name TEXT NOT NULL,
+        order_idx INTEGER NOT NULL DEFAULT 0,
+        show_flag INTEGER NOT NULL DEFAULT 1
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS local_chapter_reviews (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        chapter_index INTEGER NOT NULL,
+        author TEXT NOT NULL DEFAULT '我',
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  static Future<void> _createV3Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS book_ai_sessions (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_book_ai_sessions_book ON book_ai_sessions(book_id, updated_at DESC)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS book_ai_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        quote TEXT NOT NULL DEFAULT '',
+        chapter_index INTEGER NOT NULL DEFAULT 0,
+        used_whole_book INTEGER NOT NULL DEFAULT 0,
+        citations_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY(session_id) REFERENCES book_ai_sessions(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_book_ai_messages_session ON book_ai_messages(session_id, created_at ASC)',
+    );
+  }
+
+  static Future<void> _upgradeToV2(Database db) async {
+    Future<void> safeAlter(String sql) async {
+      try {
+        await db.execute(sql);
+      } catch (_) {
+        // Column may already exist if upgraded partially
+      }
+    }
+
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN origin_name TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN toc_url TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN latest_chapter_title TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN unread_count INTEGER NOT NULL DEFAULT 0",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN book_type INTEGER NOT NULL DEFAULT 0",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN toc_regex TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN charset TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN use_replace INTEGER NOT NULL DEFAULT 1",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN del_same_title INTEGER NOT NULL DEFAULT 0",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN re_segment INTEGER NOT NULL DEFAULT 0",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN reverse_content INTEGER NOT NULL DEFAULT 0",
+    );
+    await safeAlter(
+      "ALTER TABLE books ADD COLUMN manga_mode INTEGER NOT NULL DEFAULT 0",
+    );
+
+    await safeAlter(
+      "ALTER TABLE replace_rules ADD COLUMN scope_title INTEGER NOT NULL DEFAULT 0",
+    );
+    await safeAlter(
+      "ALTER TABLE replace_rules ADD COLUMN scope_content INTEGER NOT NULL DEFAULT 1",
+    );
+    await safeAlter(
+      "ALTER TABLE replace_rules ADD COLUMN exclude_scope TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE replace_rules ADD COLUMN rule_group TEXT NOT NULL DEFAULT ''",
+    );
+    await safeAlter(
+      "ALTER TABLE replace_rules ADD COLUMN timeout_ms INTEGER NOT NULL DEFAULT 3000",
+    );
+
+    await _createV2Tables(db);
   }
 
   Future<String?> getMeta(String key) async {
@@ -287,6 +486,18 @@ class SakuraDatabase {
     finished: (row['finished'] as int? ?? 0) != 0,
     group: row['book_group'] as String? ?? '',
     pinned: (row['pinned'] as int? ?? 0) != 0,
+    originName: row['origin_name'] as String? ?? '',
+    tocUrl: row['toc_url'] as String? ?? '',
+    latestChapterTitle: row['latest_chapter_title'] as String? ?? '',
+    unreadCount: row['unread_count'] as int? ?? 0,
+    bookType: row['book_type'] as int? ?? 0,
+    tocRegex: row['toc_regex'] as String? ?? '',
+    charset: row['charset'] as String? ?? '',
+    useReplace: (row['use_replace'] as int? ?? 1) != 0,
+    delSameTitle: (row['del_same_title'] as int? ?? 0) != 0,
+    reSegment: (row['re_segment'] as int? ?? 0) != 0,
+    reverseContent: (row['reverse_content'] as int? ?? 0) != 0,
+    mangaMode: (row['manga_mode'] as int? ?? 0) != 0,
   );
 
   /// 插入或更新书籍；使用 ON CONFLICT DO UPDATE 避免触发 ON DELETE CASCADE 误删章节。
@@ -298,8 +509,11 @@ class SakuraDatabase {
         INSERT INTO books (
           id, title, author, format, path, source_url, cover_path,
           generated_cover, intro, total_chars, chapter_index, char_offset,
-          added_at, last_read_at, finished, book_group, pinned, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          added_at, last_read_at, finished, book_group, pinned,
+          origin_name, toc_url, latest_chapter_title, unread_count, book_type,
+          toc_regex, charset, use_replace, del_same_title, re_segment,
+          reverse_content, manga_mode, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           author = excluded.author,
@@ -317,6 +531,18 @@ class SakuraDatabase {
           finished = excluded.finished,
           book_group = excluded.book_group,
           pinned = excluded.pinned,
+          origin_name = excluded.origin_name,
+          toc_url = excluded.toc_url,
+          latest_chapter_title = excluded.latest_chapter_title,
+          unread_count = excluded.unread_count,
+          book_type = excluded.book_type,
+          toc_regex = excluded.toc_regex,
+          charset = excluded.charset,
+          use_replace = excluded.use_replace,
+          del_same_title = excluded.del_same_title,
+          re_segment = excluded.re_segment,
+          reverse_content = excluded.reverse_content,
+          manga_mode = excluded.manga_mode,
           updated_at = excluded.updated_at
         ''',
         [
@@ -337,6 +563,18 @@ class SakuraDatabase {
           book.finished ? 1 : 0,
           book.group,
           book.pinned ? 1 : 0,
+          book.originName,
+          book.tocUrl,
+          book.latestChapterTitle,
+          book.unreadCount,
+          book.bookType,
+          book.tocRegex,
+          book.charset,
+          book.useReplace ? 1 : 0,
+          book.delSameTitle ? 1 : 0,
+          book.reSegment ? 1 : 0,
+          book.reverseContent ? 1 : 0,
+          book.mangaMode ? 1 : 0,
           now,
         ],
       );
@@ -582,6 +820,111 @@ class SakuraDatabase {
       'ai_book_memory',
       where: 'book_id = ?',
       whereArgs: [bookId],
+    );
+  }
+
+  /// 读取全部划线/批注/书签（供完整备份导出）。
+  Future<List<Map<String, Object?>>> loadAllAnnotations() async {
+    final rows = await _db.query(
+      'annotations',
+      orderBy: 'book_id ASC, chapter_index ASC, start_offset ASC',
+    );
+    return [for (final r in rows) Map<String, Object?>.of(r)];
+  }
+
+  // ---- Generic v2 table CRUD helpers (TXT TOC / Dict / RSS / HTTP TTS / Groups / Reviews) ----
+
+  Future<List<Map<String, Object?>>> loadTableRows(
+    String table, {
+    String? orderBy,
+  }) async {
+    final rows = await _db.query(table, orderBy: orderBy);
+    return [for (final r in rows) Map<String, Object?>.of(r)];
+  }
+
+  Future<void> upsertTableRow(String table, Map<String, Object?> row) async {
+    await _db.insert(
+      table,
+      Map<String, Object?>.of(row),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteTableRow(
+    String table,
+    String where,
+    List<Object?> args,
+  ) async {
+    await _db.delete(table, where: where, whereArgs: args);
+  }
+
+  Future<void> replaceTableRows(
+    String table,
+    List<Map<String, Object?>> rows,
+  ) async {
+    await _db.transaction((txn) async {
+      await txn.delete(table);
+      final batch = txn.batch();
+      for (final row in rows) {
+        batch.insert(
+          table,
+          Map<String, Object?>.of(row),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  // ---- 本书 AI 问书会话与历史消息（v3） ----
+
+  Future<List<Map<String, Object?>>> loadBookAiSessions(String bookId) async {
+    return _db.query(
+      'book_ai_sessions',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: 'updated_at DESC',
+    );
+  }
+
+  Future<void> upsertBookAiSession(Map<String, Object?> row) async {
+    final map = Map<String, Object?>.of(row);
+    final id = map['id']?.toString() ?? '';
+    final updated = await _db.update(
+      'book_ai_sessions',
+      {'title': map['title'], 'updated_at': map['updated_at']},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (updated == 0) {
+      await _db.insert('book_ai_sessions', map);
+    }
+  }
+
+  Future<void> deleteBookAiSession(String sessionId) async {
+    await _db.delete(
+      'book_ai_sessions',
+      where: 'id = ?',
+      whereArgs: [sessionId],
+    );
+  }
+
+  Future<List<Map<String, Object?>>> loadBookAiMessages(
+    String sessionId,
+  ) async {
+    return _db.query(
+      'book_ai_messages',
+      where: 'session_id = ?',
+      whereArgs: [sessionId],
+      orderBy: 'created_at ASC',
+    );
+  }
+
+  Future<void> insertBookAiMessage(Map<String, Object?> row) async {
+    await _db.insert(
+      'book_ai_messages',
+      Map<String, Object?>.of(row),
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 

@@ -54,6 +54,28 @@ class NativeBridge {
     await _invoke<void>('setKeepScreenOn', value);
   }
 
+  /// 设置当前窗口亮度（0.01~1.0；传入 null 或负数恢复跟随系统）。
+  static Future<void> setScreenBrightness(double? brightness) async {
+    await _invoke<void>('setScreenBrightness', brightness ?? -1.0);
+  }
+
+  /// 读取当前窗口/系统亮度（0.0~1.0）。
+  static Future<double?> getScreenBrightness() async {
+    if (!_supported) return null;
+    return await _invoke<double>('getScreenBrightness');
+  }
+
+  /// 锁定屏幕方向：system / portrait / landscape / sensor。
+  static Future<void> setScreenOrientation(String mode) async {
+    await _invoke<void>('setScreenOrientation', mode);
+  }
+
+  /// 调起系统文件选择器选取备份文件（.zip / .json），复制到缓存目录后返回可读路径。
+  static Future<String?> pickBackupFile() async {
+    if (!_supported) return null;
+    return await _invoke<String>('pickBackupFile');
+  }
+
   /// 外部存储根目录（一般是 /storage/emulated/0）。
   static Future<String> storageRoot() async {
     final value = await _invoke<String>('getStorageRoot');

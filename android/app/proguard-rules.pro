@@ -22,3 +22,29 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# ---------------------------------------------------------------------------
+# Native Legado 3.0 book source engine (Rhino JS reflection + parsers)
+# ---------------------------------------------------------------------------
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.jsoup.**
+-dontwarn org.seimicrawler.xpath.**
+-dontwarn com.jayway.jsonpath.**
+-dontwarn net.minidev.json.**
+-dontwarn cn.hutool.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.slf4j.**
+-dontwarn javax.script.**
+-dontwarn java.beans.**
+
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class org.seimicrawler.xpath.** { *; }
+-keep class com.jayway.jsonpath.** { *; }
+-keep class net.minidev.json.** { *; }
+-keep class cn.hutool.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class javax.crypto.** { *; }
+-keep class com.example.operit_flutter_project.legado.** { *; }

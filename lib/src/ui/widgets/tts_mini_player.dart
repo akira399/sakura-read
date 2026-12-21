@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../core/theme/sakura_tokens.dart';
+import '../../core/theme/sakura_layout.dart';
 import '../../data/book_store.dart';
 import '../../data/pet_store.dart';
 import '../../data/prefs.dart';
@@ -24,24 +24,12 @@ Future<bool> ensureOverlayPermissionWithGuide(BuildContext context) async {
   final go = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: const Row(
-        children: [
-          Icon(Icons.picture_in_picture_alt_rounded, size: 22),
-          SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '开启后台听书悬浮窗权限',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
-      ),
+      icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 24),
+      title: const Text('开启后台听书悬浮窗权限'),
       content: const Text(
         '开启「显示在其他应用上层」权限后，切出樱读刷其他软件时，桌面边缘会保留一个可拖动的听书小气泡，'
         '随时点击就能暂停、切段或一键回到当前朗读页。\n\n'
         '授权完成后返回樱读即可生效。',
-        style: TextStyle(fontSize: 13.5, height: 1.6),
       ),
       actions: [
         TextButton(
@@ -106,9 +94,11 @@ class TtsMiniPlayer extends StatelessWidget {
             tts.activeBookId != null;
         if (!visible) return const SizedBox.shrink();
 
-        final sakura = context.sakura;
-        final scheme = Theme.of(context).colorScheme;
-        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+        final textTheme = theme.textTheme;
+        final useRail = SakuraLayout.useNavigationRail(context);
+        final screenWidth = MediaQuery.sizeOf(context).width;
         final subParts = <String>[
           if (tts.mediaSubtitle.isNotEmpty) tts.mediaSubtitle,
           if (tts.index >= 0 && tts.total > 0)
@@ -119,23 +109,19 @@ class TtsMiniPlayer extends StatelessWidget {
             : subParts.join(' · ');
 
         return Positioned(
-          left: 14,
-          right: 14,
-          bottom: 88,
+          left: useRail ? (screenWidth >= 840 ? 204.0 : 92.0) : 16.0,
+          right: 16.0,
+          bottom: useRail ? 16.0 : 88.0,
           child: SafeArea(
             top: false,
             child: Material(
-              color: isDark
-                  ? sakura.card.withValues(alpha: 0.96)
-                  : const Color(0xFF1F2430),
-              elevation: 8,
-              shadowColor: Colors.black.withValues(alpha: 0.28),
+              color: scheme.inverseSurface,
+              elevation: 6,
+              shadowColor: Colors.black.withValues(alpha: 0.24),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(22),
+                borderRadius: BorderRadius.circular(16),
                 side: BorderSide(
-                  color: isDark
-                      ? sakura.hairline
-                      : Colors.white.withValues(alpha: 0.12),
+                  color: scheme.onInverseSurface.withValues(alpha: 0.12),
                 ),
               ),
               clipBehavior: Clip.antiAlias,
@@ -149,7 +135,7 @@ class TtsMiniPlayer extends StatelessWidget {
                         width: 36,
                         height: 36,
                         decoration: BoxDecoration(
-                          color: scheme.primary.withValues(alpha: 0.18),
+                          color: scheme.inversePrimary.withValues(alpha: 0.2),
                           shape: BoxShape.circle,
                         ),
                         child: Icon(
@@ -157,9 +143,7 @@ class TtsMiniPlayer extends StatelessWidget {
                               ? Icons.graphic_eq_rounded
                               : Icons.headphones_rounded,
                           size: 19,
-                          color: isDark
-                              ? scheme.primary
-                              : const Color(0xFFFFB7C5),
+                          color: scheme.inversePrimary,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -172,11 +156,8 @@ class TtsMiniPlayer extends StatelessWidget {
                               tts.mediaTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: isDark
-                                    ? sakura.inkPrimary
-                                    : Colors.white,
-                                fontSize: 13,
+                              style: textTheme.titleSmall?.copyWith(
+                                color: scheme.onInverseSurface,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -185,11 +166,10 @@ class TtsMiniPlayer extends StatelessWidget {
                               subtitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: isDark
-                                    ? sakura.inkSecondary
-                                    : Colors.white.withValues(alpha: 0.72),
-                                fontSize: 11,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onInverseSurface.withValues(
+                                  alpha: 0.76,
+                                ),
                               ),
                             ),
                           ],
@@ -198,7 +178,7 @@ class TtsMiniPlayer extends StatelessWidget {
                       IconButton(
                         tooltip: tts.speaking ? '暂停' : '继续',
                         visualDensity: VisualDensity.compact,
-                        color: isDark ? sakura.inkPrimary : Colors.white,
+                        color: scheme.onInverseSurface,
                         icon: Icon(
                           tts.speaking
                               ? Icons.pause_rounded
@@ -221,7 +201,7 @@ class TtsMiniPlayer extends StatelessWidget {
                       IconButton(
                         tooltip: '下一段',
                         visualDensity: VisualDensity.compact,
-                        color: isDark ? sakura.inkPrimary : Colors.white,
+                        color: scheme.onInverseSurface,
                         icon: const Icon(Icons.skip_next_rounded, size: 20),
                         onPressed: () {
                           unawaited(
@@ -232,9 +212,7 @@ class TtsMiniPlayer extends StatelessWidget {
                       IconButton(
                         tooltip: '停止听书',
                         visualDensity: VisualDensity.compact,
-                        color: isDark
-                            ? sakura.inkSecondary
-                            : Colors.white.withValues(alpha: 0.78),
+                        color: scheme.onInverseSurface.withValues(alpha: 0.78),
                         icon: const Icon(Icons.close_rounded, size: 19),
                         onPressed: () => unawaited(tts.stop()),
                       ),

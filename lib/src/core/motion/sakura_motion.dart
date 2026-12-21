@@ -2,14 +2,22 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// Sakura Read 2.0 统一动效曲线。
+/// Sakura Read 2.0 统一动效曲线（对齐 Material Design 3 Emphasized / Standard 规范）。
 abstract final class SakuraCurves {
-  static const Curve standard = Curves.easeOutCubic;
-  static const Curve emphasized = Curves.easeOutQuart;
-  static const Curve springCurve = Curves.easeOutBack;
+  /// MD3 Standard easing: `cubic-bezier(0.2, 0.0, 0.0, 1.0)`.
+  static const Curve standard = Cubic(0.2, 0.0, 0.0, 1.0);
+
+  /// MD3 Emphasized Decelerate (enter): `cubic-bezier(0.05, 0.7, 0.1, 1.0)`.
+  static const Curve emphasized = Cubic(0.05, 0.7, 0.1, 1.0);
+
+  /// MD3 Emphasized Accelerate (exit): `cubic-bezier(0.3, 0.0, 0.8, 0.15)`.
+  static const Curve emphasizedAccelerate = Cubic(0.3, 0.0, 0.8, 0.15);
+
+  /// 平滑回弹（使用 MD3 Emphasized Decelerate 避免生硬过冲）。
+  static const Curve springCurve = emphasized;
 }
 
-/// 触感按压反馈容器：按下轻缩至 0.97，松手弹簧回弹。
+/// 触感按压反馈容器：带 MD3 状态层水波纹与轻缩微反馈。
 class SakuraPressable extends StatefulWidget {
   const SakuraPressable({
     super.key,
@@ -42,24 +50,23 @@ class _SakuraPressableState extends State<SakuraPressable> {
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final scale = (!reduceMotion && _pressed) ? widget.scaleDown : 1.0;
+    final interactive = widget.onTap != null || widget.onLongPress != null;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: widget.onTap == null && widget.onLongPress == null
-          ? null
-          : (_) => _setPressed(true),
-      onTapUp: (_) => _setPressed(false),
-      onTapCancel: () => _setPressed(false),
-      onTap: widget.onTap,
-      onLongPress: widget.onLongPress,
-      child: AnimatedScale(
-        scale: scale,
-        duration: reduceMotion
-            ? Duration.zero
-            : Duration(milliseconds: _pressed ? 90 : 210),
-        curve: _pressed ? SakuraCurves.standard : SakuraCurves.springCurve,
-        child: ClipRRect(
+    return AnimatedScale(
+      scale: scale,
+      duration: reduceMotion
+          ? Duration.zero
+          : Duration(milliseconds: _pressed ? 90 : 200),
+      curve: _pressed ? SakuraCurves.standard : SakuraCurves.emphasized,
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: widget.borderRadius,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
           borderRadius: widget.borderRadius,
+          onHighlightChanged: interactive ? _setPressed : null,
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
           child: widget.child,
         ),
       ),

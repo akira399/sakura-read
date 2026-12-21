@@ -138,6 +138,8 @@ class ReaderTopBar extends StatelessWidget {
     this.onOpenEpubOriginal,
     this.onDownloadWholeBook,
     this.onOpenChapterSource,
+    this.onAskBook,
+    this.onShowMore,
   });
 
   final bool visible;
@@ -156,6 +158,8 @@ class ReaderTopBar extends StatelessWidget {
   final VoidCallback? onOpenEpubOriginal;
   final VoidCallback? onDownloadWholeBook;
   final VoidCallback? onOpenChapterSource;
+  final VoidCallback? onAskBook;
+  final VoidCallback? onShowMore;
 
   @override
   Widget build(BuildContext context) {
@@ -321,6 +325,25 @@ class ReaderTopBar extends StatelessWidget {
                       ),
                       tooltip: '查看本章来源',
                     ),
+                  if (onAskBook != null)
+                    IconButton(
+                      onPressed: onAskBook,
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        Icons.auto_awesome_outlined,
+                        color: palette.foreground,
+                      ),
+                      tooltip: 'AI 问书',
+                    ),
+                  if (onShowMore != null)
+                    IconButton(
+                      onPressed: onShowMore,
+                      icon: Icon(
+                        Icons.more_vert_rounded,
+                        color: palette.foreground,
+                      ),
+                      tooltip: '更多阅读操作',
+                    ),
                 ],
               ),
             ),
@@ -350,6 +373,9 @@ class ReaderBottomBar extends StatelessWidget {
     required this.onShowSettings,
     required this.onJumpProgress,
     this.onShowSourceSwitch,
+    this.onToggleNightMode,
+    this.onToggleAutoRead,
+    this.autoReadActive = false,
   });
 
   final bool visible;
@@ -367,6 +393,9 @@ class ReaderBottomBar extends StatelessWidget {
   final VoidCallback onShowSettings;
   final ValueChanged<double> onJumpProgress;
   final VoidCallback? onShowSourceSwitch;
+  final VoidCallback? onToggleNightMode;
+  final VoidCallback? onToggleAutoRead;
+  final bool autoReadActive;
 
   @override
   Widget build(BuildContext context) {
@@ -399,6 +428,7 @@ class ReaderBottomBar extends StatelessWidget {
                   _ReaderProgressSlider(
                     progress: progress,
                     palette: palette,
+                    book: b,
                     onJump: onJumpProgress,
                   ),
                   const SizedBox(height: 4),
@@ -421,14 +451,26 @@ class ReaderBottomBar extends StatelessWidget {
                           onTap: onShowChapters,
                         ),
                       ),
-                      Expanded(
-                        child: _ChromeActionButton(
-                          icon: Icons.bookmark_border_rounded,
-                          label: '书签',
-                          palette: palette,
-                          onTap: onShowBookmarks,
+                      if (onToggleNightMode != null)
+                        Expanded(
+                          child: _ChromeActionButton(
+                            icon: palette.isDark
+                                ? Icons.light_mode_outlined
+                                : Icons.dark_mode_outlined,
+                            label: palette.isDark ? '日间' : '夜间',
+                            palette: palette,
+                            onTap: onToggleNightMode!,
+                          ),
+                        )
+                      else
+                        Expanded(
+                          child: _ChromeActionButton(
+                            icon: Icons.bookmark_border_rounded,
+                            label: '书签',
+                            palette: palette,
+                            onTap: onShowBookmarks,
+                          ),
                         ),
-                      ),
                       Expanded(
                         child: _ChromeActionButton(
                           icon: ttsActive
@@ -440,6 +482,18 @@ class ReaderBottomBar extends StatelessWidget {
                           onTap: onStartTts,
                         ),
                       ),
+                      if (onToggleAutoRead != null)
+                        Expanded(
+                          child: _ChromeActionButton(
+                            icon: autoReadActive
+                                ? Icons.pause_circle_outline_rounded
+                                : Icons.play_circle_outline_rounded,
+                            label: '自动',
+                            highlighted: autoReadActive,
+                            palette: palette,
+                            onTap: onToggleAutoRead!,
+                          ),
+                        ),
                       if (b?.format == BookFormat.online &&
                           onShowSourceSwitch != null)
                         Expanded(
@@ -536,11 +590,13 @@ class _ReaderProgressSlider extends StatefulWidget {
     required this.progress,
     required this.palette,
     required this.onJump,
+    this.book,
   });
 
   final double progress;
   final ReaderChromePalette palette;
   final ValueChanged<double> onJump;
+  final Book? book;
 
   @override
   State<_ReaderProgressSlider> createState() => _ReaderProgressSliderState();
@@ -549,53 +605,96 @@ class _ReaderProgressSlider extends StatefulWidget {
 class _ReaderProgressSliderState extends State<_ReaderProgressSlider> {
   double? _dragging;
 
+  String _previewLabel(double value) {
+    final b = widget.book;
+    if (b == null || b.chapterCount == 0) {
+      return '${(value * 100).round()}%';
+    }
+    final idx = (value * b.chapterCount).floor().clamp(0, b.chapterCount - 1);
+    final title = idx < b.chapters.length ? b.chapters[idx].title : '';
+    final pct = (value * 100).round();
+    if (title.isEmpty) return '第 ${idx + 1}/${b.chapterCount} 章 · $pct%';
+    return '第 ${idx + 1}/${b.chapterCount} 章 · $title · $pct%';
+  }
+
   @override
   Widget build(BuildContext context) {
     final value = (_dragging ?? widget.progress).clamp(0.0, 1.0);
     final palette = widget.palette;
-    return Row(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 3,
-              activeTrackColor: palette.accent,
-              inactiveTrackColor: palette.sliderInactive,
-              thumbColor: palette.accent,
-              overlayColor: palette.accent.withValues(alpha: 0.16),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 15),
-            ),
-            child: Slider(
-              value: value,
-              onChanged: (v) => setState(() => _dragging = v),
-              onChangeEnd: (v) {
-                setState(() => _dragging = null);
-                widget.onJump(v);
-              },
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Container(
-          constraints: const BoxConstraints(minWidth: 48),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: palette.pillFill,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            '${(value * 100).round()}%',
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              color: palette.secondary,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const [ui.FontFeature.tabularFigures()],
+        if (_dragging != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: palette.pillFill,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: palette.border, width: 0.75),
+              ),
+              child: Text(
+                _previewLabel(value),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: palette.foreground,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ),
+        Row(
+          children: [
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3,
+                  activeTrackColor: palette.accent,
+                  inactiveTrackColor: palette.sliderInactive,
+                  thumbColor: palette.accent,
+                  overlayColor: palette.accent.withValues(alpha: 0.16),
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 7,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 15,
+                  ),
+                ),
+                child: Slider(
+                  value: value,
+                  onChanged: (v) => setState(() => _dragging = v),
+                  onChangeEnd: (v) {
+                    setState(() => _dragging = null);
+                    widget.onJump(v);
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              constraints: const BoxConstraints(minWidth: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: palette.pillFill,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                '${(value * 100).round()}%',
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color: palette.secondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [ui.FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );
