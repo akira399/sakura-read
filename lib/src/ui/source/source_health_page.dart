@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../source/legado_native_engine.dart';
 import '../../source/online_repo.dart';
 import '../../source/source_store.dart';
 
@@ -58,11 +59,13 @@ class _SourceHealthPageState extends State<SourceHealthPage> {
       _results.clear();
       _disabledCount = 0;
     });
-    await _repo.searchAll(
-      _query.text.trim(),
-      onSourceDone: (result) {
-        if (mounted) setState(() => _results.add(result));
-      },
+    await LegadoNativeEngine.runWithToastsSuppressed(
+      () => _repo.searchAll(
+        _query.text.trim(),
+        onSourceDone: (result) {
+          if (mounted) setState(() => _results.add(result));
+        },
+      ),
     );
     if (!mounted) return;
     if (_autoDisableInvalid) {

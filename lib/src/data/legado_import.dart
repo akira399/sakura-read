@@ -13,6 +13,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../source/legado_native_engine.dart';
 import '../source/models.dart';
 import '../source/online_book_service.dart';
 import '../source/online_repo.dart';
@@ -425,14 +426,16 @@ class LegadoImporter {
     }
 
     final workerCount = total < 4 ? total : 4;
-    await Future.wait(
-      List.generate(workerCount, (_) async {
-        while (true) {
-          final idx = cursor++;
-          if (idx >= total) break;
-          await processOne(books[idx]);
-        }
-      }),
+    await LegadoNativeEngine.runWithToastsSuppressed(
+      () => Future.wait(
+        List.generate(workerCount, (_) async {
+          while (true) {
+            final idx = cursor++;
+            if (idx >= total) break;
+            await processOne(books[idx]);
+          }
+        }),
+      ),
     );
 
     return LegadoImportResult(

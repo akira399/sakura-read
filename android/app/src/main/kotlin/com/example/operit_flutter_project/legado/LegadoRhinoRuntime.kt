@@ -3,6 +3,7 @@ package com.example.operit_flutter_project.legado
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.widget.Toast
 import cn.hutool.crypto.Mode
@@ -26,6 +27,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared persistent storage for Legado source variables, login headers/info, and disk/memory cache.
@@ -34,6 +36,48 @@ object LegadoRuntimeStore {
     private var appContext: Context? = null
     private val memoryCache = ConcurrentHashMap<String, Any?>()
     private val diskCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private const val TOAST_COOLDOWN_MS = 30_000L
+    private val toastsSuppressed = AtomicBoolean(false)
+    private val recentToasts = ConcurrentHashMap<String, Long>()
+    private var activeToast: Toast? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun setToastsSuppressed(suppressed: Boolean) {
+        toastsSuppressed.set(suppressed)
+        if (suppressed) {
+            mainHandler.post {
+                try {
+                    activeToast?.cancel()
+                } catch (_: Exception) {
+                }
+                activeToast = null
+            }
+        }
+    }
+
+    fun showScriptToast(rawMsg: String, longDuration: Boolean = false) {
+        val text = rawMsg.trim()
+        if (text.isEmpty() || toastsSuppressed.get()) return
+        val now = SystemClock.elapsedRealtime()
+        val prev = recentToasts[text]
+        if (prev != null && now - prev < TOAST_COOLDOWN_MS) return
+        recentToasts[text] = now
+        if (recentToasts.size > 64) {
+            recentToasts.entries.removeIf { now - it.value >= TOAST_COOLDOWN_MS }
+        }
+        val ctx = contextOrNull() ?: return
+        mainHandler.post {
+            if (toastsSuppressed.get()) return@post
+            try {
+                activeToast?.cancel()
+                val duration = if (longDuration) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                val toast = Toast.makeText(ctx, text, duration)
+                activeToast = toast
+                toast.show()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -227,17 +271,13 @@ class LegadoRhinoRuntime(
         fun toast(msg: Any?) {
             val text = msg?.toString() ?: return
             runtime.logs.add("[toast] $text")
-            val ctx = LegadoRuntimeStore.contextOrNull() ?: return
-            Handler(Looper.getMainLooper()).post {
-                try {
-                    Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
-                }
-            }
+            LegadoRuntimeStore.showScriptToast(text, longDuration = false)
         }
 
         fun longToast(msg: Any?) {
-            toast(msg)
+            val text = msg?.toString() ?: return
+            runtime.logs.add("[toast] $text")
+            LegadoRuntimeStore.showScriptToast(text, longDuration = true)
         }
 
         fun getWebViewUA(): String = LegadoHttpClient.DEFAULT_UA

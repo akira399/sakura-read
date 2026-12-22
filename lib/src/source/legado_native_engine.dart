@@ -223,6 +223,40 @@ class LegadoNativeEngine {
     });
   }
 
+  static int _toastSuppressDepth = 0;
+
+  static bool get toastsSuppressed => _toastSuppressDepth > 0;
+
+  /// Suppress native Legado script `java.toast()` / `java.longToast()` popups
+  /// while executing batch operations (e.g. bookshelf import or source health check).
+  /// Safe for nested/concurrent calls via reference counting.
+  static Future<T> runWithToastsSuppressed<T>(
+    Future<T> Function() action,
+  ) async {
+    _toastSuppressDepth++;
+    if (_toastSuppressDepth == 1 && isAvailable) {
+      try {
+        await _channel.invokeMethod<bool>('setToastsSuppressed', {
+          'suppressed': true,
+        });
+      } catch (_) {}
+    }
+    try {
+      return await action();
+    } finally {
+      _toastSuppressDepth = _toastSuppressDepth > 0
+          ? _toastSuppressDepth - 1
+          : 0;
+      if (_toastSuppressDepth == 0 && isAvailable) {
+        try {
+          await _channel.invokeMethod<bool>('setToastsSuppressed', {
+            'suppressed': false,
+          });
+        } catch (_) {}
+      }
+    }
+  }
+
   /// Run full step-by-step source diagnostic via native engine.
   static Future<List<Map<String, dynamic>>?> debugSource(
     BookSource source,

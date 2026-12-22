@@ -75,6 +75,11 @@ object LegadoMethodChannel {
                             val key = call.argument<String>("key") ?: "斗破苍穹"
                             LegadoWebBook.debugSource(sourceJson, key)
                         }
+                        "setToastsSuppressed" -> {
+                            val suppressed = call.argument<Boolean>("suppressed") ?: false
+                            LegadoRuntimeStore.setToastsSuppressed(suppressed)
+                            true
+                        }
                         else -> {
                             mainHandler.post { result.notImplemented() }
                             return@execute

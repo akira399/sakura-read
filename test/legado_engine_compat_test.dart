@@ -52,4 +52,29 @@ void main() {
     expect(LegadoNativeEngine.isAvailable, isFalse);
     expect(await LegadoNativeEngine.ping(), isFalse);
   });
+
+  test('LegadoNativeEngine.runWithToastsSuppressed 支持嵌套与异常恢复', () async {
+    expect(LegadoNativeEngine.toastsSuppressed, isFalse);
+    final result = await LegadoNativeEngine.runWithToastsSuppressed(() async {
+      expect(LegadoNativeEngine.toastsSuppressed, isTrue);
+      final inner = await LegadoNativeEngine.runWithToastsSuppressed(() async {
+        expect(LegadoNativeEngine.toastsSuppressed, isTrue);
+        return 'ok';
+      });
+      expect(inner, 'ok');
+      expect(LegadoNativeEngine.toastsSuppressed, isTrue);
+      return 42;
+    });
+    expect(result, 42);
+    expect(LegadoNativeEngine.toastsSuppressed, isFalse);
+
+    await expectLater(
+      LegadoNativeEngine.runWithToastsSuppressed(() async {
+        expect(LegadoNativeEngine.toastsSuppressed, isTrue);
+        throw StateError('boom');
+      }),
+      throwsA(isA<StateError>()),
+    );
+    expect(LegadoNativeEngine.toastsSuppressed, isFalse);
+  });
 }
