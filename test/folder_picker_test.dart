@@ -18,6 +18,7 @@ void main() {
     const expectedNovelExtensions = {
       'txt',
       'epub',
+      'pdf',
       'mobi',
       'azw',
       'azw3',

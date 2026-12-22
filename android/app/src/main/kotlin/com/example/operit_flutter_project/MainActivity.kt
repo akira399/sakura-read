@@ -176,6 +176,8 @@ class MainActivity : FlutterActivity() {
             this,
             flutterEngine.dartExecutor.binaryMessenger,
         )
+        // 原生 PDF 渲染通道（基于系统 PdfRenderer，流式读取大体积 PDF 不占 Dart 堆）
+        PdfEngineChannel.register(flutterEngine.dartExecutor.binaryMessenger)
         // 音量键事件通道：原生 onKeyDown 通过它把翻页动作送回 Dart
         keyChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, keysChannelName)
         // 文件打开通道：独立于 native 通道（两处都要 setMethodCallHandler，

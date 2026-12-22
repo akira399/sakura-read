@@ -1295,7 +1295,7 @@ class _ShelfPageState extends State<ShelfPage> {
                 leading: const _SheetIcon(Icons.upload_file_rounded),
                 title: const Text('选择文件'),
                 subtitle: const Text(
-                  '支持 TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML，可多选',
+                  '支持 TXT / EPUB / PDF / MOBI / AZW3 / FB2 / MD / HTML，可多选',
                 ),
                 onTap: () {
                   Navigator.pop(sheetContext);
@@ -1411,7 +1411,7 @@ class _ShelfPageState extends State<ShelfPage> {
           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
         ),
         content: Text(
-          '将扫描以下目录里的本地电子书（TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML）：\n\n'
+          '将扫描以下目录里的本地电子书（TXT / EPUB / PDF / MOBI / AZW3 / FB2 / MD / HTML）：\n\n'
           '${existing.map((e) => '· ${e.replaceFirst('$root/', '')}').join('\n')}',
           style: const TextStyle(height: 1.6, fontSize: 13),
         ),
@@ -1465,7 +1465,7 @@ class _ShelfPageState extends State<ShelfPage> {
         SnackBar(
           content: Text(
             files.isEmpty
-                ? '没有找到支持的电子书文件（TXT / EPUB / MOBI / AZW3 / FB2 / MD / HTML）'
+                ? '没有找到支持的电子书文件（TXT / EPUB / PDF / MOBI / AZW3 / FB2 / MD / HTML）'
                 : '这 $skippedDup 本书都已经在书架里啦',
           ),
         ),

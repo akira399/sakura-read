@@ -934,6 +934,7 @@ class SakuraDatabase {
     'epub' => BookFormat.epub,
     'online' => BookFormat.online,
     'ebook' => BookFormat.ebook,
+    'pdf' => BookFormat.pdf,
     _ => BookFormat.txt,
   };
 }

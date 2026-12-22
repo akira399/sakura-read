@@ -331,20 +331,24 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 200));
 
-      // 单击呼出气泡快捷条
+      // 单击呼出环形快捷图标菜单并等待展开动画完成
       await tester.tap(find.byKey(const ValueKey('pet_positioned')));
-      await tester.pump(const Duration(milliseconds: 400));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
 
       expect(find.byKey(const ValueKey('pet_quick_actions')), findsOneWidget);
-      expect(find.text('摸头'), findsOneWidget);
-      expect(find.text('喂点心'), findsOneWidget);
-      expect(find.text('问小樱'), findsOneWidget);
-      expect(find.text('安静陪伴'), findsOneWidget);
-      expect(find.text('隐藏'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pet_action_摸头')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pet_action_喂点心')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pet_action_问小樱')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pet_action_安静陪伴')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pet_action_隐藏')), findsOneWidget);
+      // 图标环形菜单不显示文字标签
+      expect(find.text('摸头'), findsNothing);
 
       // 点「摸头」+2 亲密度
       final beforeAffinity = pet.affinity;
-      await tester.tap(find.text('摸头'));
+      await tester.tap(find.byKey(const ValueKey('pet_action_摸头')));
       await tester.pump(const Duration(milliseconds: 200));
       expect(pet.affinity, beforeAffinity + kPetPatPoints);
 

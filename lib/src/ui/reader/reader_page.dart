@@ -50,6 +50,7 @@ import '../widgets/tts_mini_player.dart';
 import 'cover_turn.dart';
 import 'manga_reader_view.dart';
 import 'page_snap_physics.dart';
+import 'pdf_reader_page.dart';
 import 'reader_settings_panel.dart';
 import 'tts_bar.dart';
 
@@ -192,6 +193,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   double _safeTop = 0;
   double _safeBottom = 0;
   bool? _lastHideStatusBar;
+  bool _redirectedOut = false;
 
   void _syncSystemUiMode() {
     final hide = widget.prefs.readerHideStatusBar;
@@ -221,6 +223,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         book.format == BookFormat.epub &&
         widget.prefs.preferEpubOriginal &&
         !widget.forceReflow) {
+      _redirectedOut = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         Navigator.of(context).pushReplacement(
@@ -230,6 +233,23 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               store: widget.store,
               prefs: widget.prefs,
               chapter: widget.chapterIndex ?? book.safeChapterIndex,
+            ),
+          ),
+        );
+      });
+      return;
+    }
+    if (book != null && book.format == BookFormat.pdf) {
+      _redirectedOut = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => PdfReaderPage(
+              book: book,
+              store: widget.store,
+              prefs: widget.prefs,
+              initialPage: widget.chapterIndex ?? book.chapterIndex,
             ),
           ),
         );
@@ -288,7 +308,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _tts.removeListener(_onTtsStateChanged);
     _annotations.removeListener(_onAnnotationsChanged);
     _annotations.dispose();
-    PetStore.shared?.setReaderActive(false);
+    if (!_redirectedOut) {
+      PetStore.shared?.setReaderActive(false);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _saveProgress();
     widget.prefs.removeListener(_onPrefsChanged);

@@ -3,7 +3,7 @@ import 'dart:math';
 import 'file_scan.dart';
 
 /// 书籍格式。
-enum BookFormat { txt, epub, online, ebook }
+enum BookFormat { txt, epub, online, ebook, pdf }
 
 /// 章节引用（TXT 用字符偏移；EPUB 用 zip 条目路径）。
 class ChapterRef {
@@ -214,6 +214,7 @@ class Book {
     BookFormat.txt => 'TXT',
     BookFormat.epub => 'EPUB',
     BookFormat.online => '在线',
+    BookFormat.pdf => 'PDF',
     BookFormat.ebook => () {
       final ext = pathExtension(path).toUpperCase();
       return ext.isEmpty ? 'EBOOK' : ext;
@@ -240,6 +241,7 @@ class Book {
         'epub' => BookFormat.epub,
         'online' => BookFormat.online,
         'ebook' => BookFormat.ebook,
+        'pdf' => BookFormat.pdf,
         _ => BookFormat.txt,
       },
       path: json['path'] as String? ?? '',

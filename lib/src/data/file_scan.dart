@@ -6,6 +6,7 @@ import 'natural_sort.dart';
 const Set<String> kNovelExtensions = {
   'txt',
   'epub',
+  'pdf',
   'mobi',
   'azw',
   'azw3',

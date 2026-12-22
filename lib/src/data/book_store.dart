@@ -12,6 +12,7 @@ import '../core/database/sakura_database.dart';
 import '../features/reader/txt_toc_rule.dart';
 import '../features/reader/txt_toc_rule_store.dart';
 import '../platform/native_bridge.dart';
+import '../platform/pdf_engine.dart';
 import '../source/online_book_service.dart';
 import '../source/source_store.dart';
 import 'ebook_parser.dart';
@@ -587,11 +588,14 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       if (ext == 'epub') {
         return ImportResult.ok(await _importEpub(path, onProgress));
       }
+      if (ext == 'pdf') {
+        return ImportResult.ok(await _importPdf(path, onProgress));
+      }
       if (kNovelExtensions.contains(ext)) {
         return ImportResult.ok(await _importOtherEbook(path, ext, onProgress));
       }
       return ImportResult.fail(
-        '不支持的格式 .$ext（支持 txt / epub / mobi / azw3 / fb2 / md / html）',
+        '不支持的格式 .$ext（支持 txt / epub / pdf / mobi / azw3 / fb2 / md / html）',
       );
     } on EpubException catch (e) {
       return ImportResult.fail(e.message);
@@ -772,6 +776,37 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       intro: ((meta['intro'] as String?) ?? '').trim(),
       chapters: chapters,
       totalChars: total,
+    );
+    _add(book);
+    return book;
+  }
+
+  Future<Book> _importPdf(
+    String path,
+    void Function(String)? onProgress,
+  ) async {
+    onProgress?.call('解析 PDF 页数与封面…');
+    final id = Book.newId();
+    final coverPath = '${coverDir.path}/$id.jpg';
+    final inspect = await PdfEngine.inspect(path, coverOutPath: coverPath);
+    if (inspect == null || inspect.pageCount <= 0) {
+      throw const FormatException('无法解析该 PDF 文件（可能已损坏、受密码保护或当前平台不支持）');
+    }
+    final chapters = List<ChapterRef>.generate(
+      inspect.pageCount,
+      (i) => ChapterRef(title: '第 ${i + 1} 页', start: i, end: i + 1),
+      growable: false,
+    );
+    final hasCover = inspect.coverSaved && await File(coverPath).exists();
+    final book = Book(
+      id: id,
+      title: pathBaseName(path),
+      format: BookFormat.pdf,
+      path: path,
+      coverPath: hasCover ? coverPath : null,
+      generatedCover: !hasCover,
+      chapters: chapters,
+      storedChapterCount: inspect.pageCount,
     );
     _add(book);
     return book;

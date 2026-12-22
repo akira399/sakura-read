@@ -285,21 +285,30 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
 
     for (final file in _files) {
       final selected = _selected.contains(file.path);
-      final isEpub = pathExtension(file.path) == 'epub';
+      final ext = pathExtension(file.path);
+      final isEpub = ext == 'epub';
+      final isPdf = ext == 'pdf';
+      final iconColor = isPdf
+          ? Colors.redAccent
+          : isEpub
+          ? scheme.secondary
+          : scheme.primary;
       rows.add(
         ListTile(
           leading: Container(
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: (isEpub ? scheme.secondary : scheme.primary).withValues(
-                alpha: .14,
-              ),
+              color: iconColor.withValues(alpha: .14),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(
-              isEpub ? Icons.auto_stories_rounded : Icons.description_rounded,
-              color: isEpub ? scheme.secondary : scheme.primary,
+              isPdf
+                  ? Icons.picture_as_pdf_rounded
+                  : isEpub
+                  ? Icons.auto_stories_rounded
+                  : Icons.description_rounded,
+              color: iconColor,
             ),
           ),
           title: Text(
@@ -331,7 +340,7 @@ class _FolderPickerPageState extends State<FolderPickerPage> {
         PickerMode.files => (
           Icons.menu_book_outlined,
           '这个文件夹里没有小说',
-          '进入别的文件夹找找 .txt / .epub 吧',
+          '进入别的文件夹找找 .txt / .epub / .pdf 吧',
         ),
         PickerMode.sourceFiles => (
           Icons.code_rounded,

@@ -850,6 +850,8 @@ class BackupService {
     final format = isLocal
         ? (bookUrl.toLowerCase().endsWith('.epub')
               ? BookFormat.epub
+              : bookUrl.toLowerCase().endsWith('.pdf')
+              ? BookFormat.pdf
               : BookFormat.txt)
         : BookFormat.online;
     final total = (m['totalChapterNum'] as num?)?.toInt() ?? 0;

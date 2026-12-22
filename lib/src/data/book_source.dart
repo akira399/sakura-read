@@ -209,6 +209,11 @@ class OnlineBookContent implements BookContent {
   }
 }
 
+class _PdfBookContent extends BookContent {
+  @override
+  Future<String> chapterText(int index) async => '';
+}
+
 /// 按书籍格式创建内容读取器。
 BookContent createBookContent(
   Book book,
@@ -221,6 +226,8 @@ BookContent createBookContent(
     case BookFormat.epub:
     case BookFormat.ebook:
       return EpubBookContent(book, store);
+    case BookFormat.pdf:
+      return _PdfBookContent();
     case BookFormat.online:
       return OnlineBookContent(
         book,

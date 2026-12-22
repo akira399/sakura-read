@@ -670,10 +670,16 @@ class _PetOverlayState extends State<PetOverlay>
               final accent = Theme.of(context).colorScheme.primary;
               final motionOn = widget.pet.motionEnabled && !_reduceMotion;
 
-              // 快捷操作条定位（独立兄弟 Positioned，保证 pet_positioned 内仅气泡含 RichText）
-              final menuTop = (_dy - 50)
-                  .clamp(16.0, math.max(16.0, constraints.maxHeight - 140))
-                  .toDouble();
+              // 环形快捷图标菜单定位（围绕桌宠展开，无文字占屏）
+              final petCenter = Offset(
+                snapLeft
+                    ? effectiveLeft + _size / 2
+                    : (_dockedSide > 0
+                          ? constraints.maxWidth - _size / 2 + _dockPeekHide
+                          : _dx + _size / 2),
+                _dy + _size / 2,
+              );
+              final dockSide = petDockSideFor(dx: _dx, maxX: maxX);
 
               return SizedBox(
                 width: constraints.maxWidth,
@@ -682,37 +688,12 @@ class _PetOverlayState extends State<PetOverlay>
                   clipBehavior: Clip.none,
                   children: [
                     if (_menuOpen)
-                      Positioned(
-                        key: const ValueKey('pet_quick_actions'),
-                        left: snapLeft ? 10 : null,
-                        right: snapLeft ? null : 10,
-                        top: menuTop,
-                        child: _QuickActionStrip(
-                          sakura: sakura,
-                          accent: accent,
-                          quiet: widget.pet.quiet,
-                          onPat: () {
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: () {
                             setState(() => _menuOpen = false);
-                            _performPat();
                             _scheduleIdleDock();
-                          },
-                          onFeed: () {
-                            setState(() => _menuOpen = false);
-                            _quickFeedSnack();
-                            _scheduleIdleDock();
-                          },
-                          onAsk: _openAskSakura,
-                          onToggleQuiet: () {
-                            widget.pet.setQuiet(!widget.pet.quiet);
-                            setState(() => _menuOpen = false);
-                            if (!widget.pet.quiet) {
-                              _showLine('好哒，我又可以和你说话啦～');
-                            }
-                            _scheduleIdleDock();
-                          },
-                          onHide: () {
-                            setState(() => _menuOpen = false);
-                            widget.pet.setPetHidden(true);
                           },
                         ),
                       ),
@@ -789,7 +770,7 @@ class _PetOverlayState extends State<PetOverlay>
                                 ? CrossAxisAlignment.start
                                 : CrossAxisAlignment.end,
                             children: [
-                              if (_line != null)
+                              if (_line != null && !_menuOpen)
                                 Container(
                                   constraints: const BoxConstraints(
                                     maxWidth: 204,
@@ -878,6 +859,46 @@ class _PetOverlayState extends State<PetOverlay>
                         ),
                       ),
                     ),
+                    if (_menuOpen)
+                      Positioned.fill(
+                        key: const ValueKey('pet_quick_actions'),
+                        child: _QuickActionRing(
+                          center: petCenter,
+                          bounds: Size(
+                            constraints.maxWidth,
+                            constraints.maxHeight,
+                          ),
+                          safePadding: MediaQuery.paddingOf(context),
+                          dockSide: dockSide,
+                          sakura: sakura,
+                          accent: accent,
+                          quiet: widget.pet.quiet,
+                          motionOn: motionOn,
+                          onPat: () {
+                            setState(() => _menuOpen = false);
+                            _performPat();
+                            _scheduleIdleDock();
+                          },
+                          onFeed: () {
+                            setState(() => _menuOpen = false);
+                            _quickFeedSnack();
+                            _scheduleIdleDock();
+                          },
+                          onAsk: _openAskSakura,
+                          onToggleQuiet: () {
+                            widget.pet.setQuiet(!widget.pet.quiet);
+                            setState(() => _menuOpen = false);
+                            if (!widget.pet.quiet) {
+                              _showLine('好哒，我又可以和你说话啦～');
+                            }
+                            _scheduleIdleDock();
+                          },
+                          onHide: () {
+                            setState(() => _menuOpen = false);
+                            widget.pet.setPetHidden(true);
+                          },
+                        ),
+                      ),
                   ],
                 ),
               );
@@ -889,12 +910,17 @@ class _PetOverlayState extends State<PetOverlay>
   }
 }
 
-/// 轻盈浮气泡快捷操作条：摸头 / 喂点心 / 问小樱 / 安静陪伴 / 隐藏。
-class _QuickActionStrip extends StatelessWidget {
-  const _QuickActionStrip({
+/// 围绕桌宠展开的轻盈图标环形快捷菜单：摸头 / 喂点心 / 问小樱 / 安静陪伴 / 隐藏。
+class _QuickActionRing extends StatelessWidget {
+  const _QuickActionRing({
+    required this.center,
+    required this.bounds,
+    required this.safePadding,
+    required this.dockSide,
     required this.sakura,
     required this.accent,
     required this.quiet,
+    required this.motionOn,
     required this.onPat,
     required this.onFeed,
     required this.onAsk,
@@ -902,92 +928,163 @@ class _QuickActionStrip extends StatelessWidget {
     required this.onHide,
   });
 
+  final Offset center;
+  final Size bounds;
+  final EdgeInsets safePadding;
+  final int dockSide;
   final SakuraColors sakura;
   final Color accent;
   final bool quiet;
+  final bool motionOn;
   final VoidCallback onPat;
   final VoidCallback onFeed;
   final VoidCallback onAsk;
   final VoidCallback onToggleQuiet;
   final VoidCallback onHide;
 
+  static const double _btnSize = 40;
+  static const double _edgePad = 8;
+
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(
-            color: sakura.glassFill,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: sakura.hairline),
-            boxShadow: [
-              BoxShadow(
-                color: sakura.coverShadow,
-                blurRadius: 14,
-                offset: const Offset(0, 4),
-              ),
-            ],
+    final items =
+        <({IconData icon, String label, bool highlighted, VoidCallback onTap})>[
+          (
+            icon: Icons.favorite_outline_rounded,
+            label: '摸头',
+            highlighted: false,
+            onTap: onPat,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _ActionPill(
-                icon: Icons.favorite_outline_rounded,
-                label: '摸头',
-                accent: accent,
-                sakura: sakura,
-                onTap: onPat,
-              ),
-              _ActionPill(
-                icon: Icons.bakery_dining_outlined,
-                label: '喂点心',
-                accent: accent,
-                sakura: sakura,
-                onTap: onFeed,
-              ),
-              _ActionPill(
-                icon: Icons.auto_awesome_rounded,
-                label: '问小樱',
-                accent: accent,
-                sakura: sakura,
-                highlighted: true,
-                onTap: onAsk,
-              ),
-              _ActionPill(
-                icon: quiet
-                    ? Icons.volume_off_rounded
-                    : Icons.nightlight_outlined,
-                label: '安静陪伴',
-                accent: accent,
-                sakura: sakura,
-                highlighted: quiet,
-                onTap: onToggleQuiet,
-              ),
-              _ActionPill(
-                icon: Icons.visibility_off_outlined,
-                label: '隐藏',
-                accent: accent,
-                sakura: sakura,
-                onTap: onHide,
-              ),
-            ],
+          (
+            icon: Icons.bakery_dining_outlined,
+            label: '喂点心',
+            highlighted: false,
+            onTap: onFeed,
           ),
-        ),
+          (
+            icon: Icons.auto_awesome_rounded,
+            label: '问小樱',
+            highlighted: true,
+            onTap: onAsk,
+          ),
+          (
+            icon: quiet ? Icons.volume_off_rounded : Icons.nightlight_outlined,
+            label: '安静陪伴',
+            highlighted: quiet,
+            onTap: onToggleQuiet,
+          ),
+          (
+            icon: Icons.visibility_off_outlined,
+            label: '隐藏',
+            highlighted: false,
+            onTap: onHide,
+          ),
+        ];
+
+    final bool onRight = dockSide > 0 || center.dx > bounds.width * 0.65;
+    final bool onLeft =
+        !onRight && (dockSide < 0 || center.dx < bounds.width * 0.35);
+
+    final List<double> anglesDeg;
+    final double radius;
+    if (onRight) {
+      anglesDeg = const [110, 145, 180, 215, 250];
+      radius = 74;
+    } else if (onLeft) {
+      anglesDeg = const [-70, -35, 0, 35, 70];
+      radius = 74;
+    } else {
+      anglesDeg = const [-90, -18, 54, 126, 198];
+      radius = 70;
+    }
+
+    final minX = _edgePad;
+    final maxX = math.max(minX, bounds.width - _btnSize - _edgePad);
+    final minY = safePadding.top + _edgePad;
+    final maxY = math.max(
+      minY,
+      bounds.height - safePadding.bottom - _btnSize - _edgePad,
+    );
+
+    final anchorX = center.dx.clamp(
+      _btnSize * 0.5 + _edgePad,
+      math.max(
+        _btnSize * 0.5 + _edgePad,
+        bounds.width - _btnSize * 0.5 - _edgePad,
       ),
+    );
+    final anchorY = center.dy.clamp(
+      safePadding.top + _btnSize * 0.5 + _edgePad,
+      math.max(
+        safePadding.top + _btnSize * 0.5 + _edgePad,
+        bounds.height - safePadding.bottom - _btnSize * 0.5 - _edgePad,
+      ),
+    );
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: motionOn ? 0.0 : 1.0, end: 1.0),
+      duration: motionOn ? const Duration(milliseconds: 220) : Duration.zero,
+      curve: Curves.easeOutBack,
+      builder: (context, t, _) {
+        final opacity = t.clamp(0.0, 1.0);
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            for (var i = 0; i < items.length; i++)
+              () {
+                final item = items[i];
+                final rad = anglesDeg[i] * math.pi / 180.0;
+                final targetLeft =
+                    (anchorX + math.cos(rad) * radius - _btnSize / 2).clamp(
+                      minX,
+                      maxX,
+                    );
+                final targetTop =
+                    (anchorY + math.sin(rad) * radius - _btnSize / 2).clamp(
+                      minY,
+                      maxY,
+                    );
+                final startLeft = (anchorX - _btnSize / 2).clamp(minX, maxX);
+                final startTop = (anchorY - _btnSize / 2).clamp(minY, maxY);
+                final curLeft =
+                    ui.lerpDouble(startLeft, targetLeft, t) ?? targetLeft;
+                final curTop =
+                    ui.lerpDouble(startTop, targetTop, t) ?? targetTop;
+                return Positioned(
+                  left: curLeft,
+                  top: curTop,
+                  child: Opacity(
+                    opacity: opacity,
+                    child: Transform.scale(
+                      scale: (0.45 + 0.55 * t).clamp(0.45, 1.12),
+                      child: _RadialActionButton(
+                        icon: item.icon,
+                        label: item.label,
+                        accent: accent,
+                        sakura: sakura,
+                        highlighted: item.highlighted,
+                        size: _btnSize,
+                        onTap: item.onTap,
+                      ),
+                    ),
+                  ),
+                );
+              }(),
+          ],
+        );
+      },
     );
   }
 }
 
-class _ActionPill extends StatelessWidget {
-  const _ActionPill({
+class _RadialActionButton extends StatelessWidget {
+  const _RadialActionButton({
     required this.icon,
     required this.label,
     required this.accent,
     required this.sakura,
     required this.onTap,
+    required this.size,
     this.highlighted = false,
   });
 
@@ -996,38 +1093,53 @@ class _ActionPill extends StatelessWidget {
   final Color accent;
   final SakuraColors sakura;
   final VoidCallback onTap;
+  final double size;
   final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
+    return Semantics(
+      label: label,
+      button: true,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        key: ValueKey('pet_action_$label'),
+        width: size,
+        height: size,
         decoration: BoxDecoration(
-          color: highlighted ? sakura.accentSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 14,
-              color: highlighted ? accent : sakura.inkSecondary,
-            ),
-            const SizedBox(width: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: highlighted ? FontWeight.w700 : FontWeight.w600,
-                color: highlighted ? accent : sakura.inkPrimary,
-                decoration: TextDecoration.none,
-              ),
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: sakura.coverShadow,
+              blurRadius: 10,
+              offset: const Offset(0, 3),
             ),
           ],
+        ),
+        child: ClipOval(
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+            child: Material(
+              color: highlighted ? sakura.accentSoft : sakura.glassFill,
+              shape: CircleBorder(
+                side: BorderSide(
+                  color: highlighted
+                      ? accent.withValues(alpha: 0.45)
+                      : sakura.hairline,
+                ),
+              ),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onTap,
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: 19,
+                    color: highlighted ? accent : sakura.inkPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
