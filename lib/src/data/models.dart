@@ -201,6 +201,26 @@ class Book {
         .toDouble();
   }
 
+  /// 按全书章节进度 `0~1` 解析目标章节与章内字符偏移（兼容在线书 `totalChars == 0`）。
+  ({int chapterIndex, int charOffset})? resolveProgressTarget(double progress) {
+    final count = chapterCount;
+    if (count <= 0) return null;
+    final clamped = progress.clamp(0.0, 1.0);
+    if (clamped >= 1.0) {
+      final lastIdx = count - 1;
+      final lastChars = lastIdx < chapters.length
+          ? chapters[lastIdx].charCount
+          : 0;
+      return (chapterIndex: lastIdx, charOffset: lastChars > 0 ? lastChars : 0);
+    }
+    final exact = clamped * count;
+    final idx = exact.floor().clamp(0, count - 1);
+    final localFrac = (exact - idx).clamp(0.0, 1.0);
+    final chars = idx < chapters.length ? chapters[idx].charCount : 0;
+    final offset = chars > 0 ? (localFrac * chars).round().clamp(0, chars) : 0;
+    return (chapterIndex: idx, charOffset: offset);
+  }
+
   /// 已读字数（估算）。
   int get readChars {
     var n = 0;
@@ -213,7 +233,12 @@ class Book {
   String get formatLabel => switch (format) {
     BookFormat.txt => 'TXT',
     BookFormat.epub => 'EPUB',
-    BookFormat.online => '在线',
+    BookFormat.online =>
+      bookType == 1
+          ? '有声'
+          : (bookType == 2 || mangaMode)
+          ? '漫画'
+          : '在线',
     BookFormat.pdf => 'PDF',
     BookFormat.ebook => () {
       final ext = pathExtension(path).toUpperCase();

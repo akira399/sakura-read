@@ -460,14 +460,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
         subtitle: error,
         bottomClearance: bottomClearance,
         actions: [
-          IconButton(
-            tooltip: '查找书源',
-            icon: const Icon(Icons.search),
+          OutlinedButton.icon(
             onPressed: _findSource,
+            icon: const Icon(Icons.search_rounded, size: 18),
+            label: const Text('查找书源'),
           ),
           OutlinedButton.icon(
             onPressed: _load,
-            icon: const Icon(Icons.refresh_rounded),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text('重试'),
           ),
         ],

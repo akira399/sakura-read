@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 import 'package:fast_gbk/fast_gbk.dart';
 import 'package:http/http.dart' as http;
@@ -66,6 +67,7 @@ class SourceHttpClient implements JsCookieBridge {
     Dio? dio,
     CookieJar? cookieJar,
     String? cookieStorageDir,
+    this.allowBadCertificates = false,
   }) : _legacyClient = client,
        _ownsDio = dio == null,
        defaultTimeout = timeout ?? const Duration(seconds: 15),
@@ -126,6 +128,7 @@ class SourceHttpClient implements JsCookieBridge {
   final bool _ownsDio;
   final Duration defaultTimeout;
   final CookieJar cookieJar;
+  final bool allowBadCertificates;
 
   /// 供 JS 同步调用 `cookie.getCookie(url)` 读取的镜像缓存（与 [cookieJar] 保持同步）。
   final Map<String, String> _syncCookieMirror = {};
@@ -144,6 +147,11 @@ class SourceHttpClient implements JsCookieBridge {
     );
     if (legacyClient != null) {
       dio.httpClientAdapter = _PackageHttpAdapter(legacyClient);
+    } else if (allowBadCertificates) {
+      dio.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: () =>
+            HttpClient()..badCertificateCallback = (_, _, _) => true,
+      );
     }
     dio.interceptors.add(
       CookieManager(_SecureEnforcingCookieJar(jar), ignoreInvalidCookies: true),

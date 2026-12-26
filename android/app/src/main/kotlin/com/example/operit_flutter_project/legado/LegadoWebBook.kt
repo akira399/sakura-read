@@ -1,9 +1,11 @@
 package com.example.operit_flutter_project.legado
 
+import com.google.gson.Gson
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.util.ArrayDeque
 
 /**
  * Full native Legado 3.0 WebBook pipeline: search, exploreUrl, explore, bookInfo,
@@ -263,6 +265,89 @@ object LegadoWebBook {
         }
     }
 
+    private val gson = Gson()
+
+    private fun execHttp(
+        source: JSONObject,
+        req: ParsedUrlRequest
+    ): LegadoHttpResponse = LegadoHttpClient.execute(
+        req,
+        sourceKey = source.optString("bookSourceUrl", ""),
+        concurrentRate = source.optString("concurrentRate", "")
+    )
+
+    private fun applyLoginCheckJs(
+        source: JSONObject,
+        runtime: LegadoRhinoRuntime,
+        resp: LegadoHttpResponse
+    ): String {
+        val checkJs = source.optString("loginCheckJs", "").trim()
+        if (checkJs.isEmpty()) return resp.body
+        return try {
+            val out = runtime.eval(
+                script = checkJs,
+                result = resp.body,
+                baseUrl = resp.url,
+                src = resp.body
+            )
+            if (out is String && out.isNotEmpty()) out else resp.body
+        } catch (_: Throwable) {
+            resp.body
+        }
+    }
+
+    /**
+     * Evaluate a rule while preserving JSON/Map/List objects (used for `ruleBookInfo.init`).
+     */
+    private fun evalRuleRaw(
+        content: Any?,
+        rawRule: String?,
+        baseUrl: String,
+        runtime: LegadoRhinoRuntime,
+        book: Map<String, Any?>? = null
+    ): Any? {
+        val rule = rawRule?.trim() ?: return content
+        if (rule.isEmpty()) return content
+        val segments = LegadoRuleAnalyzer.splitJsSegments(rule)
+        var value: Any? = content
+        for (seg in segments) {
+            value = if (seg.isJs) {
+                runtime.eval(
+                    script = seg.content,
+                    result = value,
+                    baseUrl = baseUrl,
+                    src = content?.toString() ?: "",
+                    book = book
+                )
+            } else {
+                val r = seg.content.trim()
+                when {
+                    r.startsWith("@json:", true) || r.startsWith("$.") || r.startsWith("$[") -> {
+                        val list = LegadoParsers.getJsonList(normalizeJsonContent(value), r)
+                        when {
+                            list.size == 1 -> list.first()
+                            list.isNotEmpty() -> JSONArray(list.map { toJsonFriendly(it) }).toString()
+                            else -> ""
+                        }
+                    }
+                    else -> evalPlainString(value, r, baseUrl, runtime, "", 1, book, null)
+                }
+            }
+        }
+        return when (value) {
+            is JSONObject, is JSONArray, is String -> value
+            is Map<*, *>, is List<*> -> gson.toJson(value)
+            null -> ""
+            else -> value.toString()
+        }
+    }
+
+    private fun toJsonFriendly(v: Any?): Any? = when (v) {
+        is Map<*, *> -> JSONObject(v)
+        is List<*> -> JSONArray(v)
+        else -> v
+    }
+
     // =========================================================================
     // Public WebBook API
     // =========================================================================
@@ -282,9 +367,58 @@ object LegadoWebBook {
             key = key,
             page = page
         )
-        val resp = LegadoHttpClient.execute(req)
+        val resp = execHttp(source, req)
+        val body = applyLoginCheckJs(source, runtime, resp)
         val rule = source.optJSONObject("ruleSearch") ?: JSONObject()
-        val books = parseBookList(resp.body, resp.url, source, rule, runtime, key, page)
+        val books = parseBookList(body, resp.url, source, rule, runtime, key, page)
+
+        // Fallback: search redirected straight to a book detail page (302 / bookUrlPattern match)
+        if (books.length() == 0 && resp.statusCode in 200..399) {
+            val infoRule = source.optJSONObject("ruleBookInfo")
+            val pattern = source.optString("bookUrlPattern", "").trim()
+            val matchesPattern = pattern.isNotEmpty() && try {
+                Regex(pattern).containsMatchIn(resp.url)
+            } catch (_: Exception) {
+                false
+            }
+            val redirected = resp.url != req.url && (infoRule?.optString("name")?.isNotBlank() == true)
+            if (infoRule != null && (matchesPattern || redirected)) {
+                var detailBody: Any? = body
+                val init = infoRule.optString("init", "")
+                if (init.isNotBlank()) {
+                    val initOut = evalRuleRaw(detailBody, init, resp.url, runtime)
+                    if (initOut != null && initOut.toString().isNotBlank()) detailBody = initOut
+                }
+                val name = evalRuleString(detailBody, infoRule.optString("name"), resp.url, runtime)
+                if (name.isNotBlank()) {
+                    val author = evalRuleString(detailBody, infoRule.optString("author"), resp.url, runtime)
+                    val intro = stripHtml(evalRuleString(detailBody, infoRule.optString("intro"), resp.url, runtime))
+                    val kind = evalRuleString(detailBody, infoRule.optString("kind"), resp.url, runtime)
+                    val lastChapter = evalRuleString(detailBody, infoRule.optString("lastChapter"), resp.url, runtime)
+                    val updateTime = evalRuleString(detailBody, infoRule.optString("updateTime"), resp.url, runtime)
+                    val coverRaw = evalRuleString(detailBody, infoRule.optString("coverUrl"), resp.url, runtime)
+                    val tocRaw = evalRuleString(detailBody, infoRule.optString("tocUrl"), resp.url, runtime)
+                    val tocUrl = if (tocRaw.isNotBlank()) LegadoAnalyzeUrl.resolveUrl(tocRaw, resp.url) else resp.url
+                    books.put(
+                        JSONObject()
+                            .put("origin", source.optString("bookSourceUrl", ""))
+                            .put("originName", source.optString("bookSourceName", ""))
+                            .put("name", name)
+                            .put("author", author)
+                            .put("intro", intro)
+                            .put("kind", kind)
+                            .put("lastChapter", lastChapter)
+                            .put("latestChapterTitle", lastChapter)
+                            .put("updateTime", updateTime)
+                            .put("time", updateTime)
+                            .put("bookUrl", resp.url)
+                            .put("tocUrl", tocUrl)
+                            .put("coverUrl", if (coverRaw.isNotBlank()) LegadoAnalyzeUrl.resolveUrl(coverRaw, resp.url) else "")
+                    )
+                }
+            }
+        }
+
         return JSONObject()
             .put("books", books)
             .put("url", resp.url)
@@ -350,11 +484,12 @@ object LegadoWebBook {
             runtime = runtime,
             page = page
         )
-        val resp = LegadoHttpClient.execute(req)
+        val resp = execHttp(source, req)
+        val body = applyLoginCheckJs(source, runtime, resp)
         val rule = source.optJSONObject("ruleExplore")?.takeIf { it.optString("bookList").isNotBlank() }
             ?: source.optJSONObject("ruleSearch")
             ?: JSONObject()
-        val books = parseBookList(resp.body, resp.url, source, rule, runtime, "", page)
+        val books = parseBookList(body, resp.url, source, rule, runtime, "", page)
         return JSONObject()
             .put("books", books)
             .put("url", resp.url)
@@ -398,7 +533,9 @@ object LegadoWebBook {
                     .put("intro", stripHtml(intro))
                     .put("kind", kind)
                     .put("lastChapter", lastChapter)
+                    .put("latestChapterTitle", lastChapter)
                     .put("updateTime", updateTime)
+                    .put("time", updateTime)
                     .put("wordCount", wordCount)
                     .put("bookUrl", LegadoAnalyzeUrl.resolveUrl(bookUrlRaw, baseUrl))
                     .put("coverUrl", if (coverRaw.isNotEmpty()) LegadoAnalyzeUrl.resolveUrl(coverRaw, baseUrl) else "")
@@ -407,29 +544,56 @@ object LegadoWebBook {
         return out
     }
 
-    fun getBookInfo(sourceJsonStr: String, bookUrl: String): String {
+    fun getBookInfo(sourceJsonStr: String, bookUrl: String, bookJsonStr: String? = null): String {
         val source = JSONObject(sourceJsonStr)
         val runtime = LegadoRhinoRuntime(source)
-        val req = LegadoAnalyzeUrl.buildRequest(bookUrl, source.optString("bookSourceUrl", ""), source, runtime)
-        val resp = LegadoHttpClient.execute(req)
-        var body: Any? = resp.body
+        val bookMap: Map<String, Any?>? = bookJsonStr
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                try {
+                    val obj = JSONObject(raw)
+                    val m = linkedMapOf<String, Any?>()
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        m[k] = obj.opt(k)
+                    }
+                    m
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        val req = LegadoAnalyzeUrl.buildRequest(
+            rawUrlTemplate = bookUrl,
+            baseUrl = source.optString("bookSourceUrl", ""),
+            sourceJson = source,
+            runtime = runtime,
+            book = bookMap
+        )
+        val resp = execHttp(source, req)
+        var body: Any? = applyLoginCheckJs(source, runtime, resp)
         val rule = source.optJSONObject("ruleBookInfo") ?: JSONObject()
         val init = rule.optString("init", "")
         if (init.isNotBlank()) {
-            val initOut = evalRuleString(body, init, resp.url, runtime)
-            if (initOut.isNotBlank()) body = initOut
+            val initOut = evalRuleRaw(body, init, resp.url, runtime, book = bookMap)
+            if (initOut != null && initOut.toString().isNotBlank()) body = initOut
         }
-        val name = evalRuleString(body, rule.optString("name"), resp.url, runtime)
-        val author = evalRuleString(body, rule.optString("author"), resp.url, runtime)
-        val intro = stripHtml(evalRuleString(body, rule.optString("intro"), resp.url, runtime))
-        val kind = evalRuleString(body, rule.optString("kind"), resp.url, runtime)
-        val lastChapter = evalRuleString(body, rule.optString("lastChapter"), resp.url, runtime)
-        val updateTime = evalRuleString(body, rule.optString("updateTime"), resp.url, runtime)
-        val coverRaw = evalRuleString(body, rule.optString("coverUrl"), resp.url, runtime)
-        val tocRaw = evalRuleString(body, rule.optString("tocUrl"), resp.url, runtime)
+        val name = evalRuleString(body, rule.optString("name"), resp.url, runtime, book = bookMap)
+        val author = evalRuleString(body, rule.optString("author"), resp.url, runtime, book = bookMap)
+        val intro = stripHtml(evalRuleString(body, rule.optString("intro"), resp.url, runtime, book = bookMap))
+        val kind = evalRuleString(body, rule.optString("kind"), resp.url, runtime, book = bookMap)
+        val lastChapter = evalRuleString(body, rule.optString("lastChapter"), resp.url, runtime, book = bookMap)
+        val updateTime = evalRuleString(body, rule.optString("updateTime"), resp.url, runtime, book = bookMap)
+        val coverRaw = evalRuleString(body, rule.optString("coverUrl"), resp.url, runtime, book = bookMap)
+        val tocRaw = evalRuleString(body, rule.optString("tocUrl"), resp.url, runtime, book = bookMap)
+            .ifBlank { bookMap?.get("tocUrl")?.toString()?.trim() ?: "" }
         val tocUrl = if (tocRaw.isNotBlank()) LegadoAnalyzeUrl.resolveUrl(tocRaw, resp.url) else resp.url
 
-        val chapters = parseChapterListFromPage(source, runtime, body, resp.url, tocUrl)
+        val chapters = if (resp.statusCode in 200..399) {
+            parseChapterListFromPage(source, runtime, body, resp.url, tocUrl, bookMap)
+        } else {
+            JSONArray()
+        }
         return JSONObject()
             .put("name", name)
             .put("author", author)
@@ -439,6 +603,7 @@ object LegadoWebBook {
             .put("updateTime", updateTime)
             .put("coverUrl", if (coverRaw.isNotBlank()) LegadoAnalyzeUrl.resolveUrl(coverRaw, resp.url) else "")
             .put("tocUrl", tocUrl)
+            .put("statusCode", resp.statusCode)
             .put("chapters", chapters)
             .put("logs", JSONArray(runtime.logs))
             .toString()
@@ -449,7 +614,8 @@ object LegadoWebBook {
         runtime: LegadoRhinoRuntime,
         initialBody: Any?,
         initialUrl: String,
-        tocUrl: String
+        tocUrl: String,
+        bookMap: Map<String, Any?>? = null
     ): JSONArray {
         val rule = source.optJSONObject("ruleToc") ?: JSONObject()
         val rawListRule = rule.optString("chapterList", "").trim()
@@ -459,51 +625,73 @@ object LegadoWebBook {
         val urlRule = rule.optString("chapterUrl", "").ifBlank { "tag.a@href" }
         val nextRule = rule.optString("nextTocUrl", "")
         val preJs = rule.optString("preUpdateJs", "")
+        val formatJs = rule.optString("formatJs", "").trim()
 
         var currentBody: Any? = initialBody
         var currentUrl = initialUrl
         if (tocUrl.isNotBlank() && tocUrl != initialUrl) {
-            val tocReq = LegadoAnalyzeUrl.buildRequest(tocUrl, initialUrl, source, runtime)
-            val tocResp = LegadoHttpClient.execute(tocReq)
-            currentBody = tocResp.body
+            val tocReq = LegadoAnalyzeUrl.buildRequest(tocUrl, initialUrl, source, runtime, book = bookMap)
+            val tocResp = execHttp(source, tocReq)
+            currentBody = applyLoginCheckJs(source, runtime, tocResp)
             currentUrl = tocResp.url
         }
 
         val collected = mutableListOf<JSONObject>()
         val seenUrls = hashSetOf<String>()
         val visitedPages = hashSetOf<String>()
+        val queue = ArrayDeque<String>()
         var pageCount = 0
 
-        while (pageCount < 20) {
+        while (pageCount < 30) {
             visitedPages.add(currentUrl)
             pageCount++
             if (preJs.isNotBlank()) {
-                val pre = runtime.eval(preJs, result = currentBody, baseUrl = currentUrl)
+                val pre = runtime.eval(preJs, result = currentBody, baseUrl = currentUrl, book = bookMap)
                 if (pre != null && pre.toString().isNotBlank()) currentBody = pre
             }
             val items = evalRuleElements(currentBody, listRule, currentUrl, runtime)
             for (item in items) {
-                val titles = if (nameRule.isNotBlank()) evalRuleStringList(item, nameRule, currentUrl, runtime) else emptyList()
-                val hrefs = evalRuleStringList(item, urlRule, currentUrl, runtime)
+                val titles = if (nameRule.isNotBlank()) {
+                    evalRuleStringList(item, nameRule, currentUrl, runtime, book = bookMap)
+                } else {
+                    emptyList()
+                }
+                val hrefs = evalRuleStringList(item, urlRule, currentUrl, runtime, book = bookMap)
                 val n = minOf(titles.size, hrefs.size)
                 for (i in 0 until n) {
-                    val t = titles[i].trim()
+                    var t = titles[i].trim()
                     val h = hrefs[i].trim()
                     if (t.isEmpty() || h.isEmpty()) continue
                     if (h.startsWith("javascript:", true) || h.startsWith("mailto:", true)) continue
                     val full = LegadoAnalyzeUrl.resolveUrl(h, currentUrl)
                     if (full.isEmpty() || !seenUrls.add(full)) continue
+                    if (formatJs.isNotEmpty()) {
+                        val fmt = runtime.eval(
+                            script = formatJs,
+                            result = t,
+                            baseUrl = currentUrl,
+                            book = bookMap,
+                            chapter = mapOf("title" to t, "url" to full, "index" to collected.size),
+                            title = t
+                        )?.toString()?.trim()
+                        if (!fmt.isNullOrEmpty()) t = fmt
+                    }
                     collected.add(JSONObject().put("title", t).put("href", full))
                 }
             }
-            if (nextRule.isBlank()) break
-            val nextRaw = evalRuleString(currentBody, nextRule, currentUrl, runtime)
-            if (nextRaw.isBlank()) break
-            val nextUrl = LegadoAnalyzeUrl.resolveUrl(nextRaw, currentUrl)
-            if (nextUrl.isBlank() || nextUrl in visitedPages) break
-            val nextReq = LegadoAnalyzeUrl.buildRequest(nextUrl, currentUrl, source, runtime)
-            val nextResp = LegadoHttpClient.execute(nextReq)
-            currentBody = nextResp.body
+            if (nextRule.isNotBlank()) {
+                val nextCandidates = evalRuleStringList(currentBody, nextRule, currentUrl, runtime, book = bookMap)
+                for (rawNext in nextCandidates) {
+                    val resolved = LegadoAnalyzeUrl.resolveUrl(rawNext, currentUrl)
+                    if (resolved.isNotBlank() && resolved !in visitedPages && resolved !in queue) {
+                        queue.addLast(resolved)
+                    }
+                }
+            }
+            val nextUrl = queue.pollFirst() ?: break
+            val nextReq = LegadoAnalyzeUrl.buildRequest(nextUrl, currentUrl, source, runtime, book = bookMap)
+            val nextResp = execHttp(source, nextReq)
+            currentBody = applyLoginCheckJs(source, runtime, nextResp)
             currentUrl = nextResp.url
         }
 
@@ -513,18 +701,190 @@ object LegadoWebBook {
         return arr
     }
 
-    fun getContent(sourceJsonStr: String, chapterUrl: String, nextChapterUrl: String = ""): String {
+    private fun parseJsonToMap(raw: String?): Map<String, Any?>? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val obj = JSONObject(raw)
+            val m = linkedMapOf<String, Any?>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                m[k] = obj.opt(k)
+            }
+            m
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private val audioExtRegex = Regex(
+        """https?://[^\s"'<>\\]+?\.(?:mp3|m4a|aac|ogg|wav|flac|m3u8|mp4)(?:\?[^\s"'<>\\]*)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val anyHttpUrlRegex = Regex("""https?://[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+    private val imageExtRegex = Regex(
+        """\.(?:jpe?g|png|webp|gif|avif|bmp)(?:[?#][^\s"'<>]*)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun extractAudioUrl(raw: String, baseUrl: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            if (!trimmed.contains('<') && !trimmed.contains('\n')) return trimmed
+        }
+        if (trimmed.contains('<')) {
+            try {
+                val doc = Jsoup.parse(trimmed, baseUrl)
+                val audioEl = doc.selectFirst("audio[src], audio[data-src], source[src], source[data-src]")
+                val src = audioEl?.attr("src")?.ifBlank { audioEl.attr("data-src") }?.trim() ?: ""
+                if (src.isNotEmpty()) {
+                    return LegadoAnalyzeUrl.resolveUrl(src, baseUrl)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        audioExtRegex.find(trimmed)?.value?.let { return it }
+        anyHttpUrlRegex.find(trimmed)?.value?.let { return it }
+        return if (!trimmed.contains(' ') && !trimmed.contains('<')) {
+            LegadoAnalyzeUrl.resolveUrl(trimmed, baseUrl)
+        } else {
+            ""
+        }
+    }
+
+    private fun buildPlaybackHeaders(
+        source: JSONObject,
+        runtime: LegadoRhinoRuntime,
+        baseUrl: String,
+        finalUrl: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): LinkedHashMap<String, String> {
+        val headers = linkedMapOf<String, String>()
+        val sourceHeader = source.optString("header", "").trim()
+        if (sourceHeader.isNotEmpty()) {
+            try {
+                val parsed = LegadoAnalyzeUrl.buildRequest(
+                    rawUrlTemplate = finalUrl.ifBlank { baseUrl },
+                    baseUrl = baseUrl,
+                    sourceJson = source,
+                    runtime = runtime
+                )
+                headers.putAll(parsed.headers)
+            } catch (_: Exception) {
+            }
+        }
+        for ((k, v) in extraHeaders) {
+            if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
+        }
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            headers["User-Agent"] = LegadoHttpClient.DEFAULT_UA
+        }
+        if (headers.keys.none { it.equals("Referer", ignoreCase = true) } && baseUrl.isNotBlank()) {
+            headers["Referer"] = baseUrl
+        }
+        if (headers.keys.none { it.equals("Cookie", ignoreCase = true) } && finalUrl.isNotBlank()) {
+            val c = LegadoHttpClient.getCookie(finalUrl)
+            if (c.isNotBlank()) headers["Cookie"] = c
+        }
+        return headers
+    }
+
+    fun getContent(
+        sourceJsonStr: String,
+        chapterUrl: String,
+        nextChapterUrl: String = "",
+        bookJsonStr: String? = null,
+        chapterJsonStr: String? = null
+    ): String {
         val source = JSONObject(sourceJsonStr)
         val runtime = LegadoRhinoRuntime(source)
+        val bookSourceType = source.optInt("bookSourceType", 0)
         val rule = source.optJSONObject("ruleContent") ?: JSONObject()
         val contentRule = rule.optString("content", "")
         val nextContentRule = rule.optString("nextContentUrl", "")
         val replaceRegex = rule.optString("replaceRegex", "")
         val webJs = rule.optString("webJs", "").takeIf { it.isNotBlank() }
+        val sourceRegex = rule.optString("sourceRegex", "").takeIf { it.isNotBlank() }
+        val bookMap = parseJsonToMap(bookJsonStr)
+        val chapterMap = parseJsonToMap(chapterJsonStr) ?: mapOf("url" to chapterUrl)
+        val sourceBase = source.optString("bookSourceUrl", "")
 
+        // Audiobook branch (`bookSourceType == 1`)
+        if (bookSourceType == 1) {
+            if (contentRule.isBlank() && sourceRegex == null && webJs == null) {
+                val req = LegadoAnalyzeUrl.buildRequest(
+                    chapterUrl,
+                    sourceBase,
+                    source,
+                    runtime,
+                    book = bookMap,
+                    chapter = chapterMap
+                )
+                val headers = buildPlaybackHeaders(source, runtime, sourceBase, req.url, req.headers)
+                return JSONObject()
+                    .put("content", req.url)
+                    .put("audioUrl", req.url)
+                    .put("headers", JSONObject(headers))
+                    .put("url", chapterUrl)
+                    .put("logs", JSONArray(runtime.logs))
+                    .toString()
+            }
+            val req = LegadoAnalyzeUrl.buildRequest(
+                chapterUrl,
+                sourceBase,
+                source,
+                runtime,
+                book = bookMap,
+                chapter = chapterMap
+            ).let {
+                if (webJs != null || sourceRegex != null) {
+                    it.copy(useWebView = true, webJs = webJs, sourceRegex = sourceRegex)
+                } else {
+                    it
+                }
+            }
+            val resp = execHttp(source, req)
+            val body = applyLoginCheckJs(source, runtime, resp)
+            val raw = if (contentRule.isNotBlank()) {
+                evalRuleString(body, contentRule, resp.url, runtime, book = bookMap, chapter = chapterMap)
+            } else {
+                body
+            }
+            val audioCandidate = extractAudioUrl(raw, resp.url)
+                .ifBlank { extractAudioUrl(body, resp.url) }
+            if (audioCandidate.isBlank()) {
+                return JSONObject()
+                    .put("content", "")
+                    .put("audioUrl", "")
+                    .put("headers", JSONObject())
+                    .put("url", chapterUrl)
+                    .put("logs", JSONArray(runtime.logs))
+                    .toString()
+            }
+            val playReq = LegadoAnalyzeUrl.buildRequest(
+                audioCandidate,
+                resp.url,
+                source,
+                runtime,
+                book = bookMap,
+                chapter = chapterMap
+            )
+            val headers = buildPlaybackHeaders(source, runtime, resp.url, playReq.url, playReq.headers)
+            return JSONObject()
+                .put("content", playReq.url)
+                .put("audioUrl", playReq.url)
+                .put("headers", JSONObject(headers))
+                .put("url", chapterUrl)
+                .put("logs", JSONArray(runtime.logs))
+                .toString()
+        }
+
+        val isManga = bookSourceType == 2
         val parts = mutableListOf<String>()
         val visited = hashSetOf<String>()
         var currentUrl = chapterUrl
+        var lastRespUrl = chapterUrl
         var pageCount = 0
 
         while (currentUrl.isNotBlank() && pageCount < 25) {
@@ -533,31 +893,108 @@ object LegadoWebBook {
             pageCount++
             val req = LegadoAnalyzeUrl.buildRequest(
                 currentUrl,
-                source.optString("bookSourceUrl", ""),
+                sourceBase,
                 source,
-                runtime
-            ).let { if (webJs != null) it.copy(webJs = webJs, useWebView = true) else it }
-            val resp = LegadoHttpClient.execute(req)
-            val raw = evalRuleString(resp.body, contentRule, resp.url, runtime)
-            var cleaned = stripHtmlPreserveParagraphs(raw)
+                runtime,
+                book = bookMap,
+                chapter = chapterMap
+            ).let {
+                if (webJs != null || sourceRegex != null) {
+                    it.copy(useWebView = true, webJs = webJs, sourceRegex = sourceRegex)
+                } else {
+                    it
+                }
+            }
+            val resp = execHttp(source, req)
+            lastRespUrl = resp.url
+            val body = applyLoginCheckJs(source, runtime, resp)
+            val raw = evalRuleString(body, contentRule, resp.url, runtime, book = bookMap, chapter = chapterMap)
+            var cleaned = stripHtmlPreserveParagraphs(raw, baseUrl = resp.url, isManga = isManga)
             if (replaceRegex.isNotBlank()) {
                 cleaned = applyContentReplaceRegex(cleaned, replaceRegex)
             }
             if (cleaned.isNotBlank()) parts.add(cleaned)
 
             if (nextContentRule.isBlank()) break
-            val nextRaw = evalRuleString(resp.body, nextContentRule, resp.url, runtime)
+            val nextRaw = evalRuleString(body, nextContentRule, resp.url, runtime, book = bookMap, chapter = chapterMap)
             if (nextRaw.isBlank()) break
             val resolvedNext = LegadoAnalyzeUrl.resolveUrl(nextRaw, resp.url)
             if (resolvedNext.isBlank() || resolvedNext in visited || resolvedNext == nextChapterUrl) break
             currentUrl = resolvedNext
         }
 
+        val headers = buildPlaybackHeaders(source, runtime, lastRespUrl, lastRespUrl)
         return JSONObject()
             .put("content", parts.joinToString("\n\n"))
+            .put("headers", JSONObject(headers))
             .put("url", chapterUrl)
             .put("logs", JSONArray(runtime.logs))
             .toString()
+    }
+
+    fun fetchImageBytes(
+        sourceJsonStr: String,
+        imageUrl: String,
+        refererUrl: String = ""
+    ): ByteArray {
+        val source = JSONObject(sourceJsonStr)
+        val runtime = LegadoRhinoRuntime(source)
+        val sourceBase = source.optString("bookSourceUrl", "")
+        val baseRef = refererUrl.ifBlank { sourceBase }
+        val req = LegadoAnalyzeUrl.buildRequest(
+            rawUrlTemplate = imageUrl,
+            baseUrl = baseRef,
+            sourceJson = source,
+            runtime = runtime
+        )
+        val mergedHeaders = LinkedHashMap(req.headers)
+        if (mergedHeaders.keys.none { it.equals("Referer", ignoreCase = true) } && baseRef.isNotBlank()) {
+            mergedHeaders["Referer"] = baseRef
+        }
+        return LegadoHttpClient.executeBytes(req.copy(headers = mergedHeaders))
+    }
+
+    fun runLoginAction(
+        sourceJsonStr: String,
+        actionJs: String,
+        loginInfoJson: String? = null
+    ): String {
+        val source = JSONObject(sourceJsonStr)
+        val sourceKey = source.optString("bookSourceUrl", "")
+        if (!loginInfoJson.isNullOrBlank() && sourceKey.isNotEmpty()) {
+            LegadoRuntimeStore.putLoginInfo(sourceKey, loginInfoJson)
+        }
+        val runtime = LegadoRhinoRuntime(source)
+        val loginUrl = source.optString("loginUrl", "").trim()
+        val combined = buildString {
+            if (loginUrl.isNotEmpty() && !loginUrl.startsWith("http://", true) && !loginUrl.startsWith("https://", true)) {
+                val stripped = loginUrl
+                    .removePrefix("@js:")
+                    .removePrefix("<js>")
+                    .removeSuffix("</js>")
+                append(stripped)
+                append('\n')
+            }
+            append(actionJs.removePrefix("@js:").removePrefix("<js>").removeSuffix("</js>"))
+        }
+        return try {
+            val out = runtime.eval(script = combined, baseUrl = sourceKey)
+            val cookie = if (sourceKey.isNotEmpty()) LegadoHttpClient.getCookie(sourceKey) else ""
+            JSONObject()
+                .put("ok", true)
+                .put("result", out?.toString() ?: "")
+                .put("cookie", cookie)
+                .put("logs", JSONArray(runtime.logs))
+                .toString()
+        } catch (t: Throwable) {
+            runtime.logs.add("loginAction error: ${t.message ?: t.javaClass.simpleName}")
+            JSONObject()
+                .put("ok", false)
+                .put("result", "")
+                .put("cookie", if (sourceKey.isNotEmpty()) LegadoHttpClient.getCookie(sourceKey) else "")
+                .put("logs", JSONArray(runtime.logs))
+                .toString()
+        }
     }
 
     fun getReview(sourceJsonStr: String, reviewUrl: String): String {
@@ -688,15 +1125,34 @@ object LegadoWebBook {
         return Jsoup.parse(html.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")).text().trim()
     }
 
-    private fun stripHtmlPreserveParagraphs(html: String): String {
+    private fun stripHtmlPreserveParagraphs(
+        html: String,
+        baseUrl: String = "",
+        isManga: Boolean = false
+    ): String {
         if (html.isBlank()) return ""
         if (html.contains("<img", ignoreCase = true)) {
-            val doc = Jsoup.parse(html)
+            val doc = Jsoup.parse(html, baseUrl)
             doc.select("script, style").remove()
             // Preserve image tags as markdown-like markers so both text & manga readers can render them
             for (img in doc.select("img")) {
-                val src = img.attr("data-src").ifBlank { img.attr("data-original") }.ifBlank { img.attr("src") }
-                if (src.isNotBlank()) img.after("\n[img:$src]\n")
+                val attrs = listOf("data-src", "data-original", "data-lazy-src", "data-echo", "data-actualsrc", "src")
+                var chosen = ""
+                for (a in attrs) {
+                    val v = img.attr(a).trim()
+                    if (v.isEmpty()) continue
+                    if (v.startsWith("data:image/gif", true) || v.startsWith("data:image/svg", true)) continue
+                    chosen = v
+                    break
+                }
+                if (chosen.isNotBlank()) {
+                    val resolved = if (baseUrl.isNotBlank()) {
+                        LegadoAnalyzeUrl.resolveUrl(chosen, baseUrl)
+                    } else {
+                        chosen
+                    }
+                    if (resolved.isNotBlank()) img.after("\n[img:$resolved]\n")
+                }
                 img.remove()
             }
             val cleanedHtml = doc.body().html()
@@ -704,6 +1160,22 @@ object LegadoWebBook {
                 .replace(Regex("""</p>""", RegexOption.IGNORE_CASE), "\n")
             return Jsoup.parse(cleanedHtml).wholeText()
                 .lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+        }
+        if (isManga) {
+            val imgLines = mutableListOf<String>()
+            for (line in html.lines()) {
+                val t = line.trim()
+                if (t.isEmpty()) continue
+                if (t.startsWith("[img:", true)) {
+                    imgLines.add(t)
+                } else if (t.startsWith("http://", true) || t.startsWith("https://", true)) {
+                    imgLines.add("[img:$t]")
+                } else if (imageExtRegex.containsMatchIn(t)) {
+                    val resolved = if (baseUrl.isNotBlank()) LegadoAnalyzeUrl.resolveUrl(t, baseUrl) else t
+                    if (resolved.isNotBlank()) imgLines.add("[img:$resolved]")
+                }
+            }
+            if (imgLines.isNotEmpty()) return imgLines.joinToString("\n\n")
         }
         val normalized = html
             .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")

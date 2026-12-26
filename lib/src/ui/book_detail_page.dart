@@ -557,18 +557,20 @@ class _Header extends StatelessWidget {
           ),
         ),
         Positioned.fill(
-          child: ClipRect(
-            child: ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-              child: Opacity(
-                opacity: .45,
-                child: SizedBox.expand(
-                  child: FittedBox(
-                    fit: BoxFit.cover,
-                    child: SizedBox(
-                      width: 240,
-                      height: 320,
-                      child: BookCover(book: book, radius: 0),
+          child: RepaintBoundary(
+            child: ClipRect(
+              child: ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                child: Opacity(
+                  opacity: .45,
+                  child: SizedBox.expand(
+                    child: FittedBox(
+                      fit: BoxFit.cover,
+                      child: SizedBox(
+                        width: 240,
+                        height: 320,
+                        child: BookCover(book: book, radius: 0),
+                      ),
                     ),
                   ),
                 ),
@@ -623,36 +625,40 @@ class _Header extends StatelessWidget {
                     onTap: onTapCover,
                     child: Hero(
                       tag: 'book-cover-${book.id}',
-                      child: SizedBox(
-                        width: 112,
-                        height: 156,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            BookCover(
-                              book: book,
-                              radius: 14,
-                              elevated: true,
-                              showTextOnGenerated: false,
-                            ),
-                            if (onTapCover != null)
-                              Positioned(
-                                right: 6,
-                                bottom: 6,
-                                child: Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.55),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Icon(
-                                    Icons.photo_camera_outlined,
-                                    size: 13,
-                                    color: Colors.white,
+                      child: RepaintBoundary(
+                        child: SizedBox(
+                          width: 112,
+                          height: 156,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              BookCover(
+                                book: book,
+                                radius: 14,
+                                elevated: true,
+                                showTextOnGenerated: false,
+                              ),
+                              if (onTapCover != null)
+                                Positioned(
+                                  right: 6,
+                                  bottom: 6,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.55,
+                                      ),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(
+                                      Icons.photo_camera_outlined,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),

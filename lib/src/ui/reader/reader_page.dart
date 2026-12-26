@@ -47,6 +47,7 @@ import '../../source/source_store.dart';
 import '../source/source_switch_sheet.dart';
 import '../widgets/battery_badge.dart';
 import '../widgets/tts_mini_player.dart';
+import 'audio_book_player_page.dart';
 import 'cover_turn.dart';
 import 'manga_reader_view.dart';
 import 'page_snap_physics.dart';
@@ -250,6 +251,24 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               store: widget.store,
               prefs: widget.prefs,
               initialPage: widget.chapterIndex ?? book.chapterIndex,
+            ),
+          ),
+        );
+      });
+      return;
+    }
+    if (book != null && book.bookType == 1) {
+      _redirectedOut = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => AudioBookPlayerPage(
+              book: book,
+              store: widget.store,
+              prefs: widget.prefs,
+              initialChapter: widget.chapterIndex ?? book.safeChapterIndex,
+              initialPositionSeconds: widget.charOffset ?? book.charOffset,
             ),
           ),
         );
@@ -567,8 +586,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       }
       if (prePages != null) {
         _afterPageChanged();
-        unawaited(_preloadChapter(_chapterIndex + 1));
-        unawaited(_preloadChapter(_chapterIndex - 1));
+        unawaited(_preloadNearbyChapters());
       }
       // 后台把全书人名扫一遍（只做一次；结果用于正文高亮与「人物」面板）
       if (_xray == null && !_xrayLoading && _xrayError == null) {
@@ -896,8 +914,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     });
     _afterPageChanged();
     // 静默预加载相邻章节：翻到章尾继续滑动时可以“秒进”下一章
-    unawaited(_preloadChapter(_chapterIndex + 1));
-    unawaited(_preloadChapter(_chapterIndex - 1));
+    unawaited(_preloadNearbyChapters());
   }
 
   // ---------- 跨章连页（翻越章界时无缝衔接） ----------
@@ -1005,6 +1022,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           prevPages.last.start,
           prevPages.last.blocks,
           continuationFor(prevText, prevPages, prevPages.length - 1),
+          prevPages.last.adjustedLineHeight,
         ),
       );
     }
@@ -1020,6 +1038,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           p.start,
           p.blocks,
           continuationFor(curText, _pages, i),
+          p.adjustedLineHeight,
         ),
       );
     }
@@ -1036,6 +1055,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             p.start,
             p.blocks,
             continuationFor(nextText, nextPages, i),
+            p.adjustedLineHeight,
           ),
         );
       }
@@ -1243,6 +1263,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   // ---------- 相邻章节预加载 ----------
+
+  /// 按用户配置预加载上一章及后续 `readerPreloadChapters` 章（1~10 章）。
+  Future<void> _preloadNearbyChapters() async {
+    final anchor = _chapterIndex;
+    final ahead = widget.prefs.readerPreloadChapters.clamp(1, 10);
+    await _preloadChapter(anchor + 1);
+    unawaited(_preloadChapter(anchor - 1));
+    for (var step = 2; step <= ahead; step++) {
+      if (!mounted || _chapterIndex != anchor) return;
+      await _preloadChapter(anchor + step);
+    }
+  }
 
   /// 静默预加载相邻章节（文本 + 分页结果），
   /// 这样翻到章尾继续滑动时可以“秒进”下一章，不再出现“顿一下”的等待。
@@ -1645,15 +1677,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               ),
             ),
             const SizedBox(height: 18),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              runSpacing: 8,
               children: [
                 OutlinedButton.icon(
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.arrow_back_rounded),
                   label: const Text('返回'),
                 ),
-                const SizedBox(width: 12),
+                if (_book?.format == BookFormat.online)
+                  OutlinedButton.icon(
+                    onPressed: _showSourceSwitch,
+                    icon: const Icon(Icons.swap_horiz_rounded),
+                    label: const Text('换源'),
+                  ),
                 FilledButton.icon(
                   onPressed: () => _loadChapter(revealBars: true),
                   icon: const Icon(Icons.refresh_rounded),
@@ -1680,11 +1719,35 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             book.bookType == 2 ||
             MangaReaderView.isMangaChapter(_chapterText))) {
       final urls = MangaReaderView.extractImageUrls(_chapterText);
+      final chapterRef = _chapterIndex < book.chapters.length
+          ? book.chapters[_chapterIndex]
+          : null;
+      final chapterHref = chapterRef?.href ?? '';
+      final activeSource = book.sourceUrl == null
+          ? null
+          : SourceStore.shared?.byUrl(book.sourceUrl!);
       return MangaReaderView(
         images: urls,
-        chapterTitle: _chapterIndex < book.chapters.length
-            ? book.chapters[_chapterIndex].title
-            : '',
+        source: activeSource,
+        chapterUrl: chapterHref,
+        headers: activeSource == null
+            ? const {}
+            : OnlineBookService.buildSourceImageHeaders(
+                activeSource,
+                refererUrl: chapterHref,
+              ),
+        chapterTitle: chapterRef?.title ?? '',
+        initialPage: _targetOffset,
+        onPageChanged: (page) {
+          widget.store.updateProgress(
+            book.id,
+            chapter: _chapterIndex,
+            offset: page,
+          );
+        },
+        onSwitchSource: book.format == BookFormat.online
+            ? _showSourceSwitch
+            : null,
         onPrevChapter: () => _goToChapter(_chapterIndex - 1, 0),
         onNextChapter: () => _goToChapter(_chapterIndex + 1, 0),
         onShowChapters: _showChapterSheet,
@@ -1913,12 +1976,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return book?.progress ?? 0;
     }
     final chapter = book.chapters[_chapterIndex];
+    final chapterChars = chapter.charCount > 0
+        ? chapter.charCount
+        : _chapterText.length;
     final local = widget.prefs.pageMode == PageTurnMode.scroll
-        ? (chapter.charCount > 0
-              ? (_scrollOffset / chapter.charCount).clamp(0.0, 1.0)
+        ? (chapterChars > 0
+              ? (_scrollOffset / chapterChars).clamp(0.0, 1.0)
               : 0.0)
-        : (chapter.charCount > 0 && _pages.isNotEmpty
-              ? (_currentOffset / chapter.charCount).clamp(0.0, 1.0)
+        : (chapterChars > 0 && _pages.isNotEmpty
+              ? (_currentOffset / chapterChars).clamp(0.0, 1.0)
               : 0.0);
     return ((_chapterIndex + local) / book.chapterCount).clamp(0.0, 1.0);
   }
@@ -2049,6 +2115,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final paragraphs =
         <({int startOffset, String text, double top, double bottom})>[];
     var y = 0.0;
+    final effectiveStyle = fp.adjustedLineHeight != null
+        ? _textStyle.copyWith(height: fp.adjustedLineHeight)
+        : _textStyle;
     if (fp.blocks.isNotEmpty) {
       for (var i = 0; i < fp.blocks.length; i++) {
         final b = fp.blocks[i];
@@ -2057,7 +2126,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             y += height + 8.0;
           case PageTextBlock(:final start, :final text, :final bottomGap):
             final painter = TextPainter(
-              text: TextSpan(text: text, style: _textStyle),
+              text: TextSpan(text: text, style: effectiveStyle),
               textDirection: TextDirection.ltr,
               textAlign: align,
               textScaler: TextScaler.noScaling,
@@ -2468,6 +2537,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       onDownloadWholeBook: book?.format == BookFormat.online
           ? _downloadWholeBook
           : null,
+      onShowSourceSwitch: book?.format == BookFormat.online
+          ? _showSourceSwitch
+          : null,
       onOpenChapterSource: _currentChapterUrl != null
           ? _openChapterSource
           : null,
@@ -2588,6 +2660,69 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   _openBookAskSheet();
                 },
               ),
+              ListTile(
+                leading: const Icon(Icons.search_rounded),
+                title: const Text('书内搜索'),
+                subtitle: const Text('按关键词快速检索全书或已缓存章节'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openBookSearch();
+                },
+              ),
+              ListTile(
+                leading: Badge(
+                  isLabelVisible: _annotations.highlightsAndNotes.isNotEmpty,
+                  label: Text('${_annotations.highlightsAndNotes.length}'),
+                  child: const Icon(Icons.edit_note_rounded),
+                ),
+                title: const Text('划线笔记'),
+                subtitle: Text(
+                  _annotations.highlightsAndNotes.isEmpty
+                      ? '查看与导出本书划线和批注'
+                      : '已记录 ${_annotations.highlightsAndNotes.length} 条划线批注',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showAnnotationsSheet();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.groups_2_outlined),
+                title: const Text('人物 X-Ray'),
+                subtitle: const Text('查看本章与已读章节出场人物'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showXraySheet();
+                },
+              ),
+              if (book.format == BookFormat.online)
+                ListTile(
+                  leading: Icon(
+                    _offlineProgress != null
+                        ? Icons.cloud_sync_rounded
+                        : Icons.cloud_download_outlined,
+                  ),
+                  title: const Text('离线缓存'),
+                  subtitle: Text(
+                    _offlineProgress != null
+                        ? '正在缓存 ${_offlineProgress!.done}/${_offlineProgress!.total}，点击暂停'
+                        : '提前缓存整本，断网也能继续阅读',
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_downloadWholeBook());
+                  },
+                ),
+              if (_currentChapterUrl != null)
+                ListTile(
+                  leading: const Icon(Icons.open_in_new_rounded),
+                  title: const Text('查看本章来源'),
+                  subtitle: const Text('用浏览器打开当前章节原始网页'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_openChapterSource());
+                  },
+                ),
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.refresh_rounded),
@@ -2723,6 +2858,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                     source: src,
                     chapterUrl: _currentChapterUrl,
                   );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.cloud_download_outlined),
+                title: const Text('阅读预缓存后续章节'),
+                subtitle: Text(
+                  '当前提前静默缓存后续 ${widget.prefs.readerPreloadChapters} 章',
+                ),
+                onTap: () {
+                  const options = [1, 2, 3, 5, 10];
+                  final cur = options.indexOf(
+                    widget.prefs.readerPreloadChapters,
+                  );
+                  final next = options[(cur + 1) % options.length];
+                  setSheet(() => widget.prefs.setReaderPreloadChapters(next));
+                  unawaited(_preloadNearbyChapters());
                 },
               ),
               ListTile(
@@ -2920,18 +3071,24 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   void _jumpToProgress(double value) {
     final book = _book;
-    if (book == null || book.totalChars <= 0 || book.chapters.isEmpty) return;
-    final target = (value.clamp(0.0, 1.0) * book.totalChars).round();
-    var acc = 0;
-    for (var i = 0; i < book.chapters.length; i++) {
-      final count = book.chapters[i].charCount;
-      if (target <= acc + count || i == book.chapters.length - 1) {
-        final offset = (target - acc).clamp(0, count).toInt();
-        _goToChapter(i, offset);
-        return;
-      }
-      acc += count;
+    if (book == null) return;
+    final target = book.resolveProgressTarget(value);
+    if (target == null) return;
+    var offset = target.charOffset;
+    if (target.chapterIndex == _chapterIndex &&
+        offset == 0 &&
+        _chapterText.isNotEmpty) {
+      final count = book.chapterCount;
+      final clamped = value.clamp(0.0, 1.0);
+      final frac = clamped >= 1.0
+          ? 1.0
+          : ((clamped * count) - target.chapterIndex).clamp(0.0, 1.0);
+      offset = (frac * _chapterText.length).round().clamp(
+        0,
+        _chapterText.length,
+      );
     }
+    unawaited(_goToChapter(target.chapterIndex, offset));
   }
 
   void _showChapterSheet() {
@@ -4947,6 +5104,7 @@ class _FlowPage {
     this.startOffset, [
     this.blocks = const [],
     this.continuationHint,
+    this.adjustedLineHeight,
   ]);
 
   final int chapter;
@@ -4954,6 +5112,7 @@ class _FlowPage {
   final int startOffset;
   final List<PageBlock> blocks;
   final String? continuationHint;
+  final double? adjustedLineHeight;
 }
 
 /// 单页图文混排画布（覆盖 / 滑动 / 淡入 / 仿真共用的纯文本或图文块渲染）。
@@ -4983,12 +5142,15 @@ class _PageContentView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final blocks = page.blocks;
+    final effectiveStyle = page.adjustedLineHeight != null
+        ? style.copyWith(height: page.adjustedLineHeight)
+        : style;
     final Widget body;
     if (blocks.isEmpty) {
       body = _ReaderRichText(
         text: page.text,
         baseOffset: page.startOffset,
-        style: style,
+        style: effectiveStyle,
         color: color,
         pattern: pattern,
         annotations: annotations,
@@ -5015,7 +5177,7 @@ class _PageContentView extends StatelessWidget {
                   child: _ReaderRichText(
                     text: text,
                     baseOffset: start,
-                    style: style,
+                    style: effectiveStyle,
                     color: color,
                     pattern: pattern,
                     annotations: annotations,

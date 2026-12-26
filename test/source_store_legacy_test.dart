@@ -1,4 +1,4 @@
-// 书源仓库升级逻辑：内置源全量导入 / 同地址更新 / legacy 清理机制。
+// 书源仓库导入 / 去重 / 保留启用状态 / 无内置源回归测试。
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,49 +7,55 @@ import 'package:sakura_read/src/platform/native_bridge.dart';
 import 'package:sakura_read/src/source/models.dart';
 import 'package:sakura_read/src/source/source_store.dart';
 
-/// 临时目录（模拟 App files 目录）。
 Directory _tmpDir(String tag) {
   final dir = Directory.systemTemp.createTempSync('sakura_src_$tag');
   addTearDown(() {
     try {
       dir.deleteSync(recursive: true);
-    } catch (_) {
-      // 忽略清理失败
-    }
+    } catch (_) {}
   });
   return dir;
 }
 
 AppDirs _dirsOf(Directory d) => AppDirs(files: d.path, cache: d.path);
 
+String _sampleSourcesJson() => jsonEncode([
+  {
+    'bookSourceUrl': 'https://mock-a.example',
+    'bookSourceName': '示例源 A',
+    'enabled': true,
+  },
+  {
+    'bookSourceUrl': 'https://mock-b.example',
+    'bookSourceName': '示例源 B',
+    'enabled': true,
+  },
+]);
+
 void main() {
-  test('首次启动：全量导入内置源（公版 + 第三方）', () async {
+  test('首次启动无内置书源，手动导入后可落盘读回', () async {
     final dir = _tmpDir('first');
     final store = SourceStore(dirsOverride: _dirsOf(dir));
     await store.load();
+    expect(await store.ensureBuiltinSources(), 0);
     expect(store.isEmpty, isTrue);
 
-    // 直接走导入路径（等价于 ensureBuiltinSources 的核心行为）
-    final text = await File('assets/sources/builtin_sources.json')
-        .readAsString();
-    final report = store.importFromText(text);
+    final report = store.importFromText(_sampleSourcesJson());
     await store.flush();
 
-    expect(report.added, greaterThan(0));
+    expect(report.added, 2);
     final urls = store.sources.map((s) => s.bookSourceUrl).toList();
-    expect(urls, contains('https://zh.wikisource.org'));
-    expect(urls, contains('https://www.hkmtxt.cc'));
-    expect(urls, contains('https://www.bqgiu.cc'));
-    // 落盘为文件（下次启动可读回）
+    expect(urls, contains('https://mock-a.example'));
+    expect(urls, contains('https://mock-b.example'));
     final saved = File('${dir.path}/book_sources.json');
     expect(saved.existsSync(), isTrue);
     final decoded = jsonDecode(await saved.readAsString()) as Map;
-    expect((decoded['sources'] as List), isNotEmpty);
+    expect((decoded['sources'] as List), hasLength(2));
+    store.dispose();
   });
 
-  test('legacy 清理机制：登记过的地址会被移除，用户自建源不受影响', () async {
+  test('移除指定地址不影响用户自建源', () async {
     final dir = _tmpDir('legacy');
-    // 预置一份书源文件：两个「将被登记为 legacy」的源 + 一个用户自建源
     final old = File('${dir.path}/book_sources.json');
     await old.writeAsString(
       jsonEncode({
@@ -58,10 +64,6 @@ void main() {
           BookSource(
             bookSourceUrl: 'https://legacy-a.example',
             bookSourceName: '退役源 A',
-          ).toJson(),
-          BookSource(
-            bookSourceUrl: 'https://legacy-b.example',
-            bookSourceName: '退役源 B',
           ).toJson(),
           BookSource(
             bookSourceUrl: 'https://my-own-source.example',
@@ -73,49 +75,22 @@ void main() {
 
     final store = SourceStore(dirsOverride: _dirsOf(dir));
     await store.load();
-    expect(store.sources.length, 3);
-
-    // 模拟 ensureBuiltinSources：读内置资产 → 清理 legacy → 导入
-    final builtinJson = await File('assets/sources/builtin_sources.json')
-        .readAsString();
-    // 当前内置资产**未登记**任何 legacy 地址（hkmtxt / bqgiu 已恢复为内置源，
-    // 不能再被清掉）。这里用一份模拟清单单独验证清理机制本身可用。
-    const simulatedLegacy = [
-      'https://legacy-a.example',
-      'https://legacy-b.example',
-    ];
-    for (final url in simulatedLegacy) {
-      store.remove(url);
-    }
-    store.importFromText(builtinJson);
+    store.remove('https://legacy-a.example');
+    store.importFromText(_sampleSourcesJson());
     await store.flush();
 
     final urls = store.sources.map((s) => s.bookSourceUrl).toList();
     expect(urls, isNot(contains('https://legacy-a.example')));
-    expect(urls, isNot(contains('https://legacy-b.example')));
     expect(urls, contains('https://my-own-source.example'));
-    expect(urls, contains('https://zh.wikisource.org'));
-    expect(urls, contains('https://www.hkmtxt.cc'), reason: '恢复的内置源不应被清理');
+    expect(urls, contains('https://mock-a.example'));
+    store.dispose();
   });
 
-  test('当前内置资产不应再登记 hkmtxt / bqgiu 为待清理（防止自删）', () async {
-    final builtinJson = await File('assets/sources/builtin_sources.json')
-        .readAsString();
-    final legacy = <String>{};
-    for (final item in jsonDecode(builtinJson) as List) {
-      final v = (item as Map)['legacyBuiltinUrls'];
-      if (v is List) legacy.addAll(v.map((e) => e.toString()));
-    }
-    expect(legacy, isNot(contains('https://www.hkmtxt.cc')));
-    expect(legacy, isNot(contains('https://www.bqgiu.cc')));
-  });
-
-  test('重复升级是幂等的（不会重复添加内置源）', () async {
+  test('重复导入是幂等的（不会重复添加同地址书源）', () async {
     final dir = _tmpDir('idem');
     final store = SourceStore(dirsOverride: _dirsOf(dir));
     await store.load();
-    final text = await File('assets/sources/builtin_sources.json')
-        .readAsString();
+    final text = _sampleSourcesJson();
 
     final first = store.importFromText(text);
     final count = store.sources.length;
@@ -124,23 +99,22 @@ void main() {
     expect(first.added, count);
     expect(second.added, 0);
     expect(store.sources.length, count);
+    store.dispose();
   });
 
   test('同地址更新会保留用户的启用状态', () async {
     final dir = _tmpDir('keep');
     final store = SourceStore(dirsOverride: _dirsOf(dir));
     await store.load();
-    final text = await File('assets/sources/builtin_sources.json')
-        .readAsString();
+    final text = _sampleSourcesJson();
     store.importFromText(text);
 
-    // 用户手动停用了第一个源
     final url = store.sources.first.bookSourceUrl;
     store.setEnabled(url, false);
     expect(store.byUrl(url)!.enabled, isFalse);
 
-    // 再次导入（模拟版本升级更新内置源）
     store.importFromText(text);
     expect(store.byUrl(url)!.enabled, isFalse, reason: '应保留用户的停用选择');
+    store.dispose();
   });
 }

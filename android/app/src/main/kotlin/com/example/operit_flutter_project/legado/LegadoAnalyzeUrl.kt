@@ -4,9 +4,17 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import com.google.gson.stream.JsonReader
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -14,7 +22,11 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.StringReader
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.Charset
@@ -22,6 +34,7 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -54,7 +67,30 @@ object LegadoHttpClient {
     const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+    private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+    private val webViewSemaphore = Semaphore(1)
+
+    private fun readBodyBounded(
+        body: ResponseBody?,
+        maxBytes: Int = MAX_RESPONSE_BYTES
+    ): ByteArray {
+        if (body == null) return ByteArray(0)
+        return body.byteStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (total < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                total += read
+            }
+            out.toByteArray()
+        }
+    }
+
     private val cookieCache = ConcurrentHashMap<String, String>()
+    private val lastRequestAt = ConcurrentHashMap<String, Long>()
     private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -77,6 +113,32 @@ object LegadoHttpClient {
         cookieCache[host] = cookie
         appContext?.getSharedPreferences("legado_cookies", Context.MODE_PRIVATE)
             ?.edit()?.putString(host, cookie)?.apply()
+        try {
+            val cm = CookieManager.getInstance()
+            for (part in cookie.split(';')) {
+                val p = part.trim()
+                if (p.contains('=')) {
+                    cm.setCookie(url, p)
+                }
+            }
+            cm.flush()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Pull cookies (including HttpOnly) from Android WebView CookieManager into
+     * the native OkHttp cookie cache and return the merged cookie header.
+     */
+    fun pullWebViewCookie(url: String): String {
+        try {
+            val wvCookie = CookieManager.getInstance().getCookie(url)?.trim() ?: ""
+            if (wvCookie.isNotEmpty()) {
+                replaceCookie(url, wvCookie)
+            }
+        } catch (_: Throwable) {
+        }
+        return getCookie(url)
     }
 
     fun replaceCookie(url: String, cookie: String) {
@@ -93,6 +155,58 @@ object LegadoHttpClient {
         cookieCache.remove(host)
         appContext?.getSharedPreferences("legado_cookies", Context.MODE_PRIVATE)
             ?.edit()?.remove(host)?.apply()
+        try {
+            val cm = CookieManager.getInstance()
+            val raw = cm.getCookie(url) ?: ""
+            for (part in raw.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val name = part.substring(0, eq).trim()
+                    if (name.isNotEmpty()) {
+                        cm.setCookie(url, "$name=; Max-Age=0; path=/")
+                    }
+                }
+            }
+            cm.flush()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun throttleIfNeeded(sourceKey: String, concurrentRate: String?) {
+        val spec = concurrentRate?.trim() ?: return
+        if (spec.isEmpty() || sourceKey.isEmpty()) return
+        val intervalMs: Long = try {
+            if (spec.contains('/')) {
+                val parts = spec.split('/')
+                val n = parts[0].trim().toLong().coerceAtLeast(1L)
+                val m = parts[1].trim().toLong().coerceAtLeast(1L)
+                if (m >= 100L) m / n else (m * 1000L) / n
+            } else {
+                spec.toLong().coerceAtLeast(0L)
+            }
+        } catch (_: Exception) {
+            return
+        }
+        if (intervalMs <= 0L) return
+        val waitMs = synchronized(lastRequestAt) {
+            val now = System.currentTimeMillis()
+            val prev = lastRequestAt[sourceKey] ?: 0L
+            val delta = intervalMs - (now - prev)
+            if (delta > 0L) {
+                val capped = delta.coerceAtMost(5000L)
+                lastRequestAt[sourceKey] = now + capped
+                capped
+            } else {
+                lastRequestAt[sourceKey] = now
+                0L
+            }
+        }
+        if (waitMs > 0L) {
+            try {
+                Thread.sleep(waitMs)
+            } catch (_: InterruptedException) {
+            }
+        }
     }
 
     private fun parseCookieMap(raw: String): LinkedHashMap<String, String> {
@@ -168,9 +282,16 @@ object LegadoHttpClient {
             .build()
     }
 
-    fun execute(req: ParsedUrlRequest): LegadoHttpResponse {
+    fun execute(
+        req: ParsedUrlRequest,
+        sourceKey: String = "",
+        concurrentRate: String? = null
+    ): LegadoHttpResponse {
         if (req.useWebView && appContext != null) {
             return executeWebView(req)
+        }
+        if (sourceKey.isNotEmpty() && !concurrentRate.isNullOrBlank()) {
+            throttleIfNeeded(sourceKey, concurrentRate)
         }
         var lastError: Exception? = null
         val maxAttempts = (req.retry.coerceIn(0, 3)) + 1
@@ -202,7 +323,7 @@ object LegadoHttpClient {
                 }
 
                 client.newCall(builder.build()).execute().use { resp ->
-                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    val bytes = readBodyBounded(resp.body)
                     val contentType = resp.header("Content-Type") ?: ""
                     val text = decodeBytesSmart(bytes, req.charset, contentType)
                     val headerMap = linkedMapOf<String, String>()
@@ -229,72 +350,139 @@ object LegadoHttpClient {
         throw lastError ?: RuntimeException("HTTP request failed: ${req.url}")
     }
 
+    /**
+     * Fetch raw binary bytes (used for manga/comic pages with full source headers,
+     * cookies, trust-all SSL, and per-image options JSON).
+     */
+    fun executeBytes(
+        req: ParsedUrlRequest,
+        maxBytes: Int = 15 * 1024 * 1024
+    ): ByteArray {
+        val builder = Request.Builder().url(req.url)
+        if (req.headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            builder.header("User-Agent", DEFAULT_UA)
+        }
+        for ((k, v) in req.headers) {
+            if (k.isNotBlank()) builder.header(k, v)
+        }
+        builder.get()
+        return client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use ByteArray(0)
+            readBodyBounded(resp.body, maxBytes)
+        }
+    }
+
     fun executeWebView(req: ParsedUrlRequest): LegadoHttpResponse {
         val ctx = appContext ?: throw IllegalStateException("Android Context not initialized")
+        if (!webViewSemaphore.tryAcquire(12, TimeUnit.SECONDS)) {
+            return LegadoHttpResponse(
+                url = req.url,
+                body = "",
+                statusCode = 503,
+                headers = emptyMap()
+            )
+        }
         val latch = CountDownLatch(1)
         var resultHtml = ""
         var finalUrl = req.url
         val handler = Handler(Looper.getMainLooper())
         var webView: WebView? = null
 
-        handler.post {
-            try {
-                val wv = WebView(ctx)
-                webView = wv
-                wv.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    loadsImagesAutomatically = false
-                    blockNetworkImage = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    req.headers.entries
-                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-                        ?.value?.let { userAgentString = it }
-                }
-                val cookie = getCookie(req.url)
-                if (cookie.isNotEmpty()) {
-                    CookieManager.getInstance().setCookie(req.url, cookie)
-                }
-                wv.webViewClient = object : WebViewClient() {
-                    private var finished = false
-                    override fun onPageFinished(view: WebView, url: String) {
-                        if (finished) return
-                        finalUrl = url
-                        val js = if (!req.webJs.isNullOrBlank()) {
-                            req.webJs
-                        } else {
-                            "document.documentElement.outerHTML"
-                        }
-                        view.postDelayed({
-                            if (finished) return@postDelayed
-                            finished = true
-                            view.evaluateJavascript(js) { value ->
-                                resultHtml = decodeJsString(value)
-                                CookieManager.getInstance().getCookie(url)?.let { c ->
-                                    if (c.isNotBlank()) setCookie(url, c)
-                                }
-                                latch.countDown()
-                            }
-                        }, 450L)
+        try {
+            handler.post {
+                try {
+                    val wv = WebView(ctx)
+                    webView = wv
+                    wv.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        loadsImagesAutomatically = false
+                        blockNetworkImage = true
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        req.headers.entries
+                            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                            ?.value?.let { userAgentString = it }
                     }
-                }
-                if (req.headers.isNotEmpty()) {
-                    wv.loadUrl(req.url, req.headers)
-                } else {
-                    wv.loadUrl(req.url)
-                }
-            } catch (_: Exception) {
-                latch.countDown()
-            }
-        }
+                    val cookie = getCookie(req.url)
+                    if (cookie.isNotEmpty()) {
+                        CookieManager.getInstance().setCookie(req.url, cookie)
+                    }
+                    val sniffRegex = req.sourceRegex?.takeIf { it.isNotBlank() }?.let { pat ->
+                        try {
+                            Regex(pat)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    wv.webViewClient = object : WebViewClient() {
+                        @Volatile
+                        private var finished = false
 
-        latch.await(22, TimeUnit.SECONDS)
-        handler.post {
-            try {
-                webView?.stopLoading()
-                webView?.destroy()
-            } catch (_: Exception) {
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest
+                        ): WebResourceResponse? {
+                            if (!finished && sniffRegex != null) {
+                                val u = request.url?.toString() ?: ""
+                                if (u.isNotEmpty() && sniffRegex.containsMatchIn(u)) {
+                                    finished = true
+                                    finalUrl = u
+                                    resultHtml = u
+                                    latch.countDown()
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageFinished(view: WebView, url: String) {
+                            if (finished) return
+                            finalUrl = url
+                            val js = if (!req.webJs.isNullOrBlank()) {
+                                req.webJs
+                            } else {
+                                "document.documentElement.outerHTML"
+                            }
+                            view.postDelayed({
+                                if (finished) return@postDelayed
+                                finished = true
+                                try {
+                                    view.evaluateJavascript(js) { value ->
+                                        try {
+                                            resultHtml = decodeJsString(value)
+                                            CookieManager.getInstance().getCookie(url)?.let { c ->
+                                                if (c.isNotBlank()) setCookie(url, c)
+                                            }
+                                        } catch (_: Throwable) {
+                                        } finally {
+                                            latch.countDown()
+                                        }
+                                    }
+                                } catch (_: Throwable) {
+                                    latch.countDown()
+                                }
+                            }, 450L)
+                        }
+                    }
+                    if (req.headers.isNotEmpty()) {
+                        wv.loadUrl(req.url, req.headers)
+                    } else {
+                        wv.loadUrl(req.url)
+                    }
+                } catch (_: Throwable) {
+                    latch.countDown()
+                }
             }
+
+            latch.await(22, TimeUnit.SECONDS)
+        } finally {
+            handler.post {
+                try {
+                    webView?.stopLoading()
+                    webView?.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+            webViewSemaphore.release()
         }
         return LegadoHttpResponse(
             url = finalUrl,
@@ -401,17 +589,16 @@ object LegadoAnalyzeUrl {
             current = value?.toString()?.trim() ?: ""
         }
 
-        // Split trailing `,{...}` options JSON
+        // Split trailing `,{...}` options JSON (strict JSONObject with Gson lenient fallback)
         var urlPart = current
         var optionsObj: JSONObject? = null
         val optIdx = findOptionsComma(current)
         if (optIdx >= 0) {
             val optText = current.substring(optIdx + 1).trim()
-            try {
-                optionsObj = JSONObject(optText)
+            val parsed = parseLenientJsonObject(optText)
+            if (parsed != null) {
+                optionsObj = parsed
                 urlPart = current.substring(0, optIdx).trim()
-            } catch (_: Exception) {
-                // Keep URL untouched if trailing text isn't JSON
             }
         }
 
@@ -435,8 +622,14 @@ object LegadoAnalyzeUrl {
         val headers = linkedMapOf<String, String>()
         // Source-level headers
         parseHeaders(sourceJson.optString("header", ""), runtime, baseUrl, headers)
-        // Request-level headers override source-level
-        optionsObj?.optJSONObject("headers")?.let { hObj ->
+        // Request-level headers override source-level (object or JSON string)
+        val rawReqHeaders = optionsObj?.opt("headers")
+        val reqHeaderObj: JSONObject? = when (rawReqHeaders) {
+            is JSONObject -> rawReqHeaders
+            is String -> parseLenientJsonObject(rawReqHeaders)
+            else -> null
+        }
+        reqHeaderObj?.let { hObj ->
             val keys = hObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
@@ -505,6 +698,51 @@ object LegadoAnalyzeUrl {
         }
     }
 
+    private fun parseLenientJsonObject(raw: String): JSONObject? {
+        val text = raw.trim()
+        if (!text.startsWith("{")) return null
+        return try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            try {
+                val reader = JsonReader(StringReader(text)).apply { isLenient = true }
+                val el = JsonParser.parseReader(reader)
+                if (el.isJsonObject) gsonToJsonObject(el.asJsonObject) else null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    private fun gsonToJsonObject(obj: JsonObject): JSONObject {
+        val out = JSONObject()
+        for ((k, v) in obj.entrySet()) {
+            out.put(k, gsonToOrgValue(v))
+        }
+        return out
+    }
+
+    private fun gsonToOrgValue(el: JsonElement): Any {
+        return when {
+            el.isJsonNull -> JSONObject.NULL
+            el.isJsonObject -> gsonToJsonObject(el.asJsonObject)
+            el.isJsonArray -> {
+                val arr = JSONArray()
+                for (item in el.asJsonArray) arr.put(gsonToOrgValue(item))
+                arr
+            }
+            el.isJsonPrimitive -> {
+                val p: JsonPrimitive = el.asJsonPrimitive
+                when {
+                    p.isBoolean -> p.asBoolean
+                    p.isNumber -> p.asNumber
+                    else -> p.asString
+                }
+            }
+            else -> el.toString()
+        }
+    }
+
     private fun parseHeaders(raw: String, runtime: LegadoRhinoRuntime, baseUrl: String, out: MutableMap<String, String>) {
         var text = raw.trim()
         if (text.isEmpty()) return
@@ -568,17 +806,25 @@ object LegadoAnalyzeUrl {
     fun resolveUrl(raw: String, base: String): String {
         val url = raw.trim()
         if (url.isEmpty()) return ""
-        if (url.startsWith("http://", true) || url.startsWith("https://", true) || url.startsWith("data:", true)) {
-            return url
+        val optIdx = findOptionsComma(url)
+        val urlPart = if (optIdx >= 0) url.substring(0, optIdx).trim() else url
+        val optSuffix = if (optIdx >= 0) url.substring(optIdx) else ""
+        if (urlPart.isEmpty()) return url
+        val resolved = when {
+            urlPart.startsWith("http://", true) ||
+                urlPart.startsWith("https://", true) ||
+                urlPart.startsWith("data:", true) -> urlPart
+            urlPart.startsWith("//") -> {
+                val scheme = if (base.startsWith("http://", true)) "http:" else "https:"
+                "$scheme$urlPart"
+            }
+            else -> try {
+                val baseClean = findOptionsComma(base).let { if (it >= 0) base.substring(0, it).trim() else base }
+                URI(baseClean).resolve(urlPart).toString()
+            } catch (_: Exception) {
+                urlPart
+            }
         }
-        if (url.startsWith("//")) {
-            val scheme = if (base.startsWith("http://", true)) "http:" else "https:"
-            return "$scheme$url"
-        }
-        return try {
-            URI(base).resolve(url).toString()
-        } catch (_: Exception) {
-            url
-        }
+        return "$resolved$optSuffix"
     }
 }

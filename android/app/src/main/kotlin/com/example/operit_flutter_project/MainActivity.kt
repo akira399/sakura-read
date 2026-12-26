@@ -50,6 +50,9 @@ class MainActivity : FlutterActivity() {
     /** 内置本地小模型（离线 AI 助手）推理通道。 */
     private var localLlm: LocalLlmEngine? = null
 
+    /** 原生流式有声书播放器（与 TtsPlaybackService 共享通知栏与蓝牙媒体控制）。 */
+    private var audioStreamPlayer: AudioStreamPlayer? = null
+
     // ---- 文件打开（VIEW intent）状态 ----
     // 冷启动时系统把文件 intent 传进来，Dart 尚未就绪 → 先存路径等 Dart 来取；
     // 热启动（已有实例）时通过 [notifyFileOpened] 直接推送。
@@ -155,6 +158,8 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                     }
                 }
+            } else if (audioStreamPlayer?.handleMediaCommand(cmd) == true) {
+                // Active audiobook handles toggle/pause/play/next/prev/stop.
             } else {
                 dispatchTtsMediaCommand(cmd)
             }
@@ -162,6 +167,7 @@ class MainActivity : FlutterActivity() {
         TtsPlaybackService.duckCallback = { ducked ->
             runOnUiThread {
                 isAudioDucked = ducked
+                audioStreamPlayer?.setDucked(ducked)
                 val vol = if (ducked) 0.25f else 1.0f
                 try {
                     offlinePlayer?.setVolume(vol, vol)
@@ -169,6 +175,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        // 原生流式有声书播放器通道
+        audioStreamPlayer = AudioStreamPlayer(this, flutterEngine.dartExecutor.binaryMessenger)
         // 内置本地小模型（离线 AI）通道，与 TTS 一样挂在这个 Activity 上
         localLlm = LocalLlmEngine(this, flutterEngine.dartExecutor.binaryMessenger)
         // 原生 Legado 3.0 书源引擎通道（Rhino + Jsoup + JsoupXpath + JsonPath + OkHttp3 + Hutool Crypto）
@@ -1037,7 +1045,13 @@ class MainActivity : FlutterActivity() {
     private fun resolveOpenIntent(intent: Intent?): String? {
         if (intent == null || intent.action != Intent.ACTION_VIEW) return null
         val data = intent.data ?: return null
-        if (data.scheme == "legado" && data.host == "import") return data.toString()
+        val scheme = data.scheme?.lowercase()
+        val host = data.host?.lowercase()
+        if ((scheme == "legado" && host == "import") ||
+            (scheme == "yuedu" && (host == "import" || host == "booksource"))
+        ) {
+            return data.toString()
+        }
         return try {
             val path = when (data.scheme) {
                 "file" -> data.path
@@ -1129,6 +1143,8 @@ class MainActivity : FlutterActivity() {
         localLlm?.dispose()
         localLlm = null
         if (!TtsPlaybackService.isPlaybackActive) {
+            audioStreamPlayer?.release()
+            audioStreamPlayer = null
             shutdownTts()
         }
         super.onDestroy()

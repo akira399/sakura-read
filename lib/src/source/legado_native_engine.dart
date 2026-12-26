@@ -8,6 +8,14 @@ import 'models.dart';
 import 'online_book_service.dart';
 import 'online_repo.dart';
 
+/// Resolved audiobook stream URL and playback headers.
+class ResolvedAudioTrack {
+  const ResolvedAudioTrack({required this.url, this.headers = const {}});
+
+  final String url;
+  final Map<String, String> headers;
+}
+
 /// Native Android Legado 3.0 engine bridge (`sakuraread/legado_engine`).
 ///
 /// Backed by authentic Mozilla Rhino + Jsoup + JsoupXpath + Jayway JsonPath + OkHttp3 + Hutool-Crypto
@@ -107,12 +115,17 @@ class LegadoNativeEngine {
   /// Fetch book metadata and complete chapter list via native engine.
   static Future<OnlineBookInfo?> getBookInfo(
     BookSource source,
-    String bookUrl,
-  ) async {
-    final raw = await _invokeJson('getBookInfo', {
+    String bookUrl, {
+    SearchBook? seed,
+  }) async {
+    final args = <String, dynamic>{
       'sourceJson': jsonEncode(source.toJson()),
       'bookUrl': bookUrl,
-    });
+    };
+    if (seed != null) {
+      args['bookJson'] = jsonEncode(seed.toJson());
+    }
+    final raw = await _invokeJson('getBookInfo', args);
     if (raw == null || raw.isEmpty) return null;
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
     final rawChapters = decoded['chapters'] as List? ?? const [];
@@ -129,6 +142,9 @@ class LegadoNativeEngine {
       return (s == null || s.isEmpty) ? null : s;
     }
 
+    final statusRaw = decoded['statusCode'];
+    final statusCode = statusRaw is num ? statusRaw.toInt() : null;
+
     return OnlineBookInfo(
       name: nonEmpty(decoded['name']),
       author: nonEmpty(decoded['author']),
@@ -138,6 +154,7 @@ class LegadoNativeEngine {
       lastChapter: nonEmpty(decoded['lastChapter']),
       updateTime: nonEmpty(decoded['updateTime']),
       chapters: chapters,
+      statusCode: statusCode,
     );
   }
 
@@ -146,15 +163,118 @@ class LegadoNativeEngine {
     BookSource source,
     String chapterUrl, {
     String nextChapterUrl = '',
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
   }) async {
-    final raw = await _invokeJson('getContent', {
+    final args = <String, dynamic>{
       'sourceJson': jsonEncode(source.toJson()),
       'chapterUrl': chapterUrl,
       'nextChapterUrl': nextChapterUrl,
-    });
+    };
+    if (book != null) args['bookJson'] = jsonEncode(book);
+    if (chapter != null) args['chapterJson'] = jsonEncode(chapter);
+    final raw = await _invokeJson('getContent', args);
     if (raw == null || raw.isEmpty) return null;
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
     return decoded['content']?.toString();
+  }
+
+  /// Resolve an audiobook stream URL + headers via the native Legado engine.
+  static Future<ResolvedAudioTrack?> getAudioTrack(
+    BookSource source,
+    String chapterUrl, {
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
+  }) async {
+    final args = <String, dynamic>{
+      'sourceJson': jsonEncode(source.toJson()),
+      'chapterUrl': chapterUrl,
+    };
+    if (book != null) args['bookJson'] = jsonEncode(book);
+    if (chapter != null) args['chapterJson'] = jsonEncode(chapter);
+    final raw = await _invokeJson('getAudioTrack', args);
+    if (raw == null || raw.isEmpty) return null;
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final url = (decoded['audioUrl'] ?? decoded['content'] ?? '')
+        .toString()
+        .trim();
+    if (url.isEmpty) return null;
+    final headers = <String, String>{};
+    final rawHeaders = decoded['headers'];
+    if (rawHeaders is Map) {
+      for (final e in rawHeaders.entries) {
+        final k = e.key.toString().trim();
+        final v = e.value?.toString() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
+      }
+    }
+    return ResolvedAudioTrack(url: url, headers: headers);
+  }
+
+  /// Fetch raw image bytes via the native OkHttp client (with cookies, Referer,
+  /// custom source headers, per-image options JSON, and trust-all SSL).
+  static Future<Uint8List?> fetchImageBytes(
+    BookSource source,
+    String imageUrl, {
+    String refererUrl = '',
+  }) async {
+    if (!isAvailable || imageUrl.trim().isEmpty) return null;
+    try {
+      final bytes = await _channel.invokeMethod<Uint8List>('fetchImageBytes', {
+        'sourceJson': jsonEncode(source.toJson()),
+        'imageUrl': imageUrl,
+        'refererUrl': refererUrl,
+      });
+      if (bytes == null || bytes.isEmpty) return null;
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Sync Cookie header from Dart/WebView into the native LegadoHttpClient store.
+  static Future<void> syncCookieToNative(String url, String cookie) async {
+    if (!isAvailable || url.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('setCookie', {
+        'url': url,
+        'cookie': cookie,
+      });
+    } catch (_) {}
+  }
+
+  /// Pull cookies (including HttpOnly) from Android WebView CookieManager into native store.
+  static Future<String?> pullNativeWebViewCookie(String url) async {
+    if (!isAvailable || url.trim().isEmpty) return null;
+    try {
+      return await _channel.invokeMethod<String>('getCookie', {'url': url});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Remove cookies for [url] from the native LegadoHttpClient store.
+  static Future<void> removeNativeCookie(String url) async {
+    if (!isAvailable || url.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('removeCookie', {'url': url});
+    } catch (_) {}
+  }
+
+  /// Execute a `loginUi` button action inside the native Rhino runtime.
+  static Future<Map<String, dynamic>?> runLoginAction(
+    BookSource source, {
+    required String actionJs,
+    Map<String, String>? loginInfo,
+  }) async {
+    final raw = await _invokeJson('runLoginAction', {
+      'sourceJson': jsonEncode(source.toJson()),
+      'actionJs': actionJs,
+      if (loginInfo != null) 'loginInfoJson': jsonEncode(loginInfo),
+    });
+    if (raw == null || raw.isEmpty) return null;
+    final decoded = jsonDecode(raw);
+    return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
   }
 
   /// Fetch chapter reviews using `ruleReview`.

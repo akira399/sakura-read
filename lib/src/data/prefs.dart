@@ -119,6 +119,46 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 请求的书源个数，调大能更快出结果，但弱网/低端机上容易被限流。
   int searchConcurrency = 8;
 
+  /// 在线搜索历史（最多保留 15 条，最新在前）。
+  List<String> searchHistory = <String>[];
+
+  /// 阅读器静默预缓存后续章节数（1~10）。
+  int readerPreloadChapters = 2;
+
+  void addSearchHistory(String query) {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    searchHistory.remove(q);
+    searchHistory.insert(0, q);
+    if (searchHistory.length > 15) {
+      searchHistory.removeRange(15, searchHistory.length);
+    }
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void removeSearchHistory(String query) {
+    if (searchHistory.remove(query)) {
+      _saveSoon();
+      notifyListeners();
+    }
+  }
+
+  void clearSearchHistory() {
+    if (searchHistory.isEmpty) return;
+    searchHistory.clear();
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void setReaderPreloadChapters(int count) {
+    final clamped = count.clamp(1, 10);
+    if (readerPreloadChapters == clamped) return;
+    readerPreloadChapters = clamped;
+    _saveSoon();
+    notifyListeners();
+  }
+
   /// 「人物」X-Ray：正文里的人名是否高亮。
   ///
   /// 只在阅读器内生效；识别结果为空时自然不高亮。默认关闭（按需在「人物」面板开启），
@@ -595,6 +635,19 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
               );
           searchConcurrency =
               ((data['searchConcurrency'] as num?)?.toInt() ?? 8).clamp(1, 999);
+          final rawHistory = data['searchHistory'];
+          if (rawHistory is List) {
+            searchHistory = rawHistory
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .take(15)
+                .toList();
+          }
+          readerPreloadChapters =
+              ((data['readerPreloadChapters'] as num?)?.toInt() ?? 2).clamp(
+                1,
+                10,
+              );
           // v8：正文上下留白 + 页眉页脚开关（用户反馈：想自己定这些距离）
           readerPaddingTop =
               ((data['readerPaddingTop'] as num?)?.toDouble() ?? 30).clamp(
@@ -1524,6 +1577,8 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'customSplashPath': customSplashPath,
         'searchConcurrency': searchConcurrency,
         'searchTimeout': searchTimeout,
+        'searchHistory': searchHistory,
+        'readerPreloadChapters': readerPreloadChapters,
         'xrayHighlight': xrayHighlight,
         'preferEpubOriginal': preferEpubOriginal,
         'pageTurnContinuation': pageTurnContinuation,

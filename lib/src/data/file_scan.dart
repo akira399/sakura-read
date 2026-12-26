@@ -17,8 +17,8 @@ const Set<String> kNovelExtensions = {
   'htm',
 };
 
-/// 书源文件的扩展名（阅读 3.0 书源为 JSON；也允许用户存成 .txt）。
-const Set<String> kSourceFileExtensions = {'json', 'txt'};
+/// 书源文件的扩展名（阅读 3.0 书源为 JSON；也允许用户存成 .txt 或 .zip 压缩包）。
+const Set<String> kSourceFileExtensions = {'json', 'txt', 'zip'};
 
 const Set<String> _skippedNames = {
   '.thumbnails',

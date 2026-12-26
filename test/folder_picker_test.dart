@@ -30,15 +30,15 @@ void main() {
     };
     // 小说模式：支持的所有本地电子书扩展名，不含 json
     expect(pickerExtensionsFor(PickerMode.files), expectedNovelExtensions);
-    // 书源模式：json（书源标准格式）与 txt（允许用户存成 txt）
-    expect(pickerExtensionsFor(PickerMode.sourceFiles), {'json', 'txt'});
+    // 书源模式：json（书源标准格式）、txt 与 zip（书源压缩包）
+    expect(pickerExtensionsFor(PickerMode.sourceFiles), {'json', 'txt', 'zip'});
     // 文件夹模式：不展示任何文件
     expect(pickerExtensionsFor(PickerMode.folder), isEmpty);
 
     // 常量本身
     expect(kNovelExtensions, expectedNovelExtensions);
     expect(kNovelExtensions.contains('json'), isFalse);
-    expect(kSourceFileExtensions, {'json', 'txt'});
+    expect(kSourceFileExtensions, {'json', 'txt', 'zip'});
   });
 
   testWidgets('书源文件模式：目录中 .json 可见、.epub 被过滤', (tester) async {

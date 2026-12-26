@@ -46,7 +46,37 @@ class _MergedBook {
 
   String get title => (lead.name ?? '（未命名）').trim();
 
-  String get author => (lead.author ?? '').trim();
+  String get author {
+    for (final v in variants) {
+      final a = cleanDisplayAuthor(v.book.author);
+      if (a.isNotEmpty) return a;
+    }
+    return '';
+  }
+
+  String? get bestCoverUrl {
+    for (final v in variants) {
+      final c = (v.book.coverUrl ?? '').trim();
+      if (c.isNotEmpty) return c;
+    }
+    return null;
+  }
+
+  String get bestLatestChapter {
+    for (final v in variants) {
+      final l = (v.book.latestChapterTitle ?? '').trim();
+      if (l.isNotEmpty) return l;
+    }
+    return '';
+  }
+
+  String get bestIntro {
+    for (final v in variants) {
+      final s = (v.book.intro ?? '').trim();
+      if (s.isNotEmpty) return s;
+    }
+    return '';
+  }
 }
 
 class _SourceSearchPageState extends State<SourceSearchPage> {
@@ -67,6 +97,12 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
 
   /// 当前搜索关键词（用于结果相关性排序）。
   String _keyword = '';
+
+  /// 搜索范围：`all` / `pinned` / `group:<name>`。
+  String _scopeTag = 'all';
+
+  /// 精准搜索：仅展示书名或作者精准匹配的条目。
+  bool _exactOnly = false;
 
   @override
   void initState() {
@@ -123,16 +159,116 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     });
   }
 
+  List<BookSource> _resolveScopedSources() {
+    final enabled = widget.store.enabled;
+    if (_scopeTag == 'pinned') {
+      return enabled
+          .where((s) => widget.store.isPinned(s.bookSourceUrl))
+          .toList();
+    }
+    if (_scopeTag.startsWith('group:')) {
+      final grp = _scopeTag.substring(6);
+      return enabled
+          .where(
+            (s) => SourceStore.splitGroups(s.bookSourceGroup).contains(grp),
+          )
+          .toList();
+    }
+    return enabled;
+  }
+
+  String _scopeLabel() {
+    if (_scopeTag == 'pinned') return '范围：仅置顶';
+    if (_scopeTag.startsWith('group:')) return '分组：${_scopeTag.substring(6)}';
+    return '范围：全部书源';
+  }
+
+  Future<void> _pickSearchScope() async {
+    final enabled = widget.store.enabled;
+    final groupCounts = <String, int>{};
+    for (final s in enabled) {
+      for (final g in SourceStore.splitGroups(s.bookSourceGroup)) {
+        groupCounts[g] = (groupCounts[g] ?? 0) + 1;
+      }
+    }
+    final groups = groupCounts.keys.toList()
+      ..sort((a, b) => groupCounts[b]!.compareTo(groupCounts[a]!));
+    final pinnedCount = enabled
+        .where((s) => widget.store.isPinned(s.bookSourceUrl))
+        .length;
+
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 16),
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                '选择搜索书源范围',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.public_rounded),
+              title: Text('全部启用书源 (${enabled.length})'),
+              trailing: _scopeTag == 'all'
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: () => Navigator.pop(ctx, 'all'),
+            ),
+            if (pinnedCount > 0)
+              ListTile(
+                leading: const Icon(Icons.push_pin_rounded),
+                title: Text('仅置顶书源 ($pinnedCount)'),
+                trailing: _scopeTag == 'pinned'
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.pop(ctx, 'pinned'),
+              ),
+            for (final g in groups)
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: Text('$g (${groupCounts[g]})'),
+                trailing: _scopeTag == 'group:$g'
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.pop(ctx, 'group:$g'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || picked == _scopeTag || !mounted) return;
+    setState(() => _scopeTag = picked);
+    if (_controller.text.trim().isNotEmpty && _active.isNotEmpty) {
+      unawaited(_start());
+    }
+  }
+
   void _flushUi({bool? searching}) {
     _dirty = false;
-    final list = _groups.values.toList(growable: false);
-    list.sort((a, b) {
+    final all = _groups.values.toList(growable: false);
+    all.sort((a, b) {
       final c = b.rank.compareTo(a.rank);
       if (c != 0) return c;
       final c2 = b.variants.length.compareTo(a.variants.length);
       if (c2 != 0) return c2;
       return a.order.compareTo(b.order);
     });
+    final list = _exactOnly
+        ? [
+            for (final m in all)
+              if (normalizeBookTitle(m.title) == normalizeBookTitle(_keyword) ||
+                  (normalizeAuthorName(_keyword).isNotEmpty &&
+                      normalizeAuthorName(m.author) ==
+                          normalizeAuthorName(_keyword)))
+                m,
+          ]
+        : all;
     setState(() {
       _cachedMerged = list;
       if (searching != null) _searching = searching;
@@ -143,14 +279,21 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     final key = _controller.text.trim();
     if (key.isEmpty || _searching) return;
 
-    final enabled = widget.store.enabled;
+    final enabled = _resolveScopedSources();
     if (enabled.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('还没有启用的书源，请先在「设置 → 书源管理」导入')),
+        SnackBar(
+          content: Text(
+            _scopeTag == 'all'
+                ? '还没有启用的书源，请先在「设置 → 书源管理」导入'
+                : '当前所选范围下没有启用的书源，请切换范围',
+          ),
+        ),
       );
       return;
     }
 
+    widget.prefs.addSearchHistory(key);
     _uiTimer?.cancel();
     _uiTimer = null;
     final seq = ++_searchSeq;
@@ -175,6 +318,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     );
     await repo.searchAll(
       key,
+      sourcesOverride: enabled,
       onSourceDone: (r) {
         if (!mounted || seq != _searchSeq) return;
         _consumeResult(r);
@@ -243,7 +387,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
         titleSpacing: 0,
         title: TextField(
           controller: _controller,
-          autofocus: true,
+          autofocus: (widget.initialQuery?.trim().isEmpty ?? true),
           textInputAction: TextInputAction.search,
           onSubmitted: (_) => _start(),
           decoration: const InputDecoration(
@@ -287,26 +431,94 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     );
   }
 
+  Widget _buildScopeBar(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Row(
+        children: [
+          ActionChip(
+            avatar: const Icon(Icons.filter_list_rounded, size: 16),
+            label: Text(_scopeLabel(), style: const TextStyle(fontSize: 11.5)),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onPressed: _searching ? null : _pickSearchScope,
+          ),
+          const SizedBox(width: 6),
+          FilterChip(
+            selected: _exactOnly,
+            label: const Text('精准搜索', style: TextStyle(fontSize: 11.5)),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onSelected: (v) {
+              _exactOnly = v;
+              _flushUi();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _isInShelf(_MergedBook m) {
+    for (final v in m.variants) {
+      final url = (v.book.bookUrl ?? '').trim();
+      if (url.isNotEmpty && widget.bookStore.onlineByPath(url) != null) {
+        return true;
+      }
+    }
+    final nt = normalizeBookTitle(m.title);
+    final na = normalizeAuthorName(m.author);
+    if (nt.isEmpty) return false;
+    for (final b in widget.bookStore.books) {
+      if (normalizeBookTitle(b.title) == nt) {
+        final ba = normalizeAuthorName(b.author);
+        if (na.isEmpty || ba.isEmpty || ba == na) return true;
+      }
+    }
+    return false;
+  }
+
   Widget _buildBody(BuildContext context) {
     if (_active.isEmpty) {
-      return _IdleView(
-        hasSources: !widget.store.isEmpty,
-        onHintTap: () => _controller.text.isEmpty ? null : _start(),
-        onOpenAiStudio: () => Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => SourceDebuggerPage(
-              store: widget.store,
-              prefs: widget.prefs,
-              initialTab: 1,
+      return Column(
+        children: [
+          _buildScopeBar(context),
+          Expanded(
+            child: _IdleView(
+              hasSources: !widget.store.isEmpty,
+              history: widget.prefs.searchHistory,
+              onSelectHistory: (q) {
+                _controller.text = q;
+                _controller.selection = TextSelection.collapsed(
+                  offset: q.length,
+                );
+                unawaited(_start());
+              },
+              onDeleteHistory: (q) =>
+                  setState(() => widget.prefs.removeSearchHistory(q)),
+              onClearHistory: () =>
+                  setState(() => widget.prefs.clearSearchHistory()),
+              onHintTap: () => _controller.text.isEmpty ? null : _start(),
+              onOpenAiStudio: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => SourceDebuggerPage(
+                    store: widget.store,
+                    prefs: widget.prefs,
+                    initialTab: 1,
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
+        ],
       );
     }
     final scheme = Theme.of(context).colorScheme;
     final merged = _cachedMerged;
+    final hiddenByExact = _exactOnly && _groups.isNotEmpty && merged.isEmpty;
     final headerCount =
-        1 +
+        2 +
         (_failures.isNotEmpty ? 1 : 0) +
         (!_searching && merged.isEmpty && _doneCount == _active.length ? 1 : 0);
 
@@ -314,9 +526,10 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
       padding: const EdgeInsets.only(bottom: 40),
       itemCount: headerCount + merged.length,
       itemBuilder: (context, index) {
-        if (index == 0) {
+        if (index == 0) return _buildScopeBar(context);
+        if (index == 1) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
             child: Text(
               _searching
                   ? '已完成 $_doneCount / ${_active.length} 个书源 · 已找到 ${merged.length} 本'
@@ -325,7 +538,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
             ),
           );
         }
-        var cur = 1;
+        var cur = 2;
         if (_failures.isNotEmpty) {
           if (index == cur) return _failuresNotice(context, _failures);
           cur++;
@@ -334,10 +547,29 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
           if (index == cur) {
             return Padding(
               padding: const EdgeInsets.fromLTRB(20, 26, 20, 10),
-              child: Text(
-                '没有找到结果',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+              child: Column(
+                children: [
+                  Text(
+                    hiddenByExact
+                        ? '没有精准匹配「$_keyword」的结果（已过滤 ${_groups.length} 本相关书）'
+                        : '没有找到结果',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (hiddenByExact) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed: () {
+                        _exactOnly = false;
+                        _flushUi();
+                      },
+                      child: const Text('关闭精准搜索查看全部'),
+                    ),
+                  ],
+                ],
               ),
             );
           }
@@ -422,18 +654,72 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
 
   Widget _mergedTile(BuildContext context, _MergedBook m) {
     final scheme = Theme.of(context).colorScheme;
-    final b = m.lead;
+    final latest = m.bestLatestChapter;
+    final intro = m.bestIntro;
     final sources = m.variants
         .map((v) => v.source.bookSourceName)
         .toSet()
         .join(' / ');
+    final inShelf = _isInShelf(m);
+    final primaryType = m.variants.isNotEmpty
+        ? m.variants.first.source.bookSourceType
+        : 0;
     return ListTile(
-      leading: _cover(context, b.coverUrl),
-      title: Text(
-        m.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+      leading: _cover(context, m.bestCoverUrl),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              m.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          if (primaryType == 1 || primaryType == 2) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: primaryType == 1
+                    ? scheme.tertiaryContainer
+                    : scheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                primaryType == 1 ? '有声' : '漫画',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w700,
+                  color: primaryType == 1
+                      ? scheme.onTertiaryContainer
+                      : scheme.onSecondaryContainer,
+                ),
+              ),
+            ),
+          ],
+          if (inShelf) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                '已在书架',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -442,8 +728,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
             [
               if (m.author.isNotEmpty) m.author,
               if (m.variants.length > 1) '${m.variants.length} 个来源',
-              if ((b.latestChapterTitle ?? '').isNotEmpty)
-                '最新：${b.latestChapterTitle}',
+              if (latest.isNotEmpty) '最新：$latest',
             ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -451,7 +736,9 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
           ),
           const SizedBox(height: 1),
           Text(
-            sources,
+            intro.isNotEmpty
+                ? '$sources · ${intro.replaceAll('\n', ' ')}'
+                : sources,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
@@ -473,12 +760,22 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
       _showUnsupportedSheet(context, m);
       return;
     }
+    readable.sort((a, b) {
+      final ap = widget.store.isPinned(a.source.bookSourceUrl) ? 1 : 0;
+      final bp = widget.store.isPinned(b.source.bookSourceUrl) ? 1 : 0;
+      if (ap != bp) return bp.compareTo(ap);
+      final al = (a.book.latestChapterTitle?.trim().isNotEmpty == true) ? 1 : 0;
+      final bl = (b.book.latestChapterTitle?.trim().isNotEmpty == true) ? 1 : 0;
+      if (al != bl) return bl.compareTo(al);
+      return b.source.weight.compareTo(a.source.weight);
+    });
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => OnlineBookPage(
           bookStore: widget.bookStore,
           prefs: widget.prefs,
           variants: readable,
+          sourceStoreOverride: widget.store,
         ),
       ),
     );
@@ -574,45 +871,88 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
 class _IdleView extends StatelessWidget {
   const _IdleView({
     required this.hasSources,
+    this.history = const [],
+    this.onSelectHistory,
+    this.onDeleteHistory,
+    this.onClearHistory,
     this.onHintTap,
     this.onOpenAiStudio,
   });
 
   final bool hasSources;
+  final List<String> history;
+  final ValueChanged<String>? onSelectHistory;
+  final ValueChanged<String>? onDeleteHistory;
+  final VoidCallback? onClearHistory;
   final VoidCallback? onHintTap;
   final VoidCallback? onOpenAiStudio;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const KanbanMascot(size: 150),
-            const SizedBox(height: 16),
-            Text(
-              hasSources ? '输入关键词，一次搜索所有书源' : '先导入书源，或贴入小说站链接由 AI 一键生成',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13.5,
-                height: 1.6,
-                color: scheme.onSurfaceVariant,
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        if (history.isNotEmpty) ...[
+          Row(
+            children: [
+              const Text(
+                '搜索历史',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
               ),
-            ),
-            if (onOpenAiStudio != null) ...[
-              const SizedBox(height: 14),
-              FilledButton.tonalIcon(
-                onPressed: onOpenAiStudio,
-                icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                label: const Text('没有想要的站点？试试 AI 一键写源'),
+              const Spacer(),
+              TextButton(
+                onPressed: onClearHistory,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('清空', style: TextStyle(fontSize: 12)),
               ),
             ],
-          ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final q in history)
+                InputChip(
+                  label: Text(q, style: const TextStyle(fontSize: 12)),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => onSelectHistory?.call(q),
+                  onDeleted: () => onDeleteHistory?.call(q),
+                ),
+            ],
+          ),
+          const SizedBox(height: 24),
+        ],
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const KanbanMascot(size: 140),
+              const SizedBox(height: 14),
+              Text(
+                hasSources ? '输入关键词，一次搜索所有书源' : '先导入书源，或贴入小说站链接由 AI 一键生成',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.6,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              if (onOpenAiStudio != null) ...[
+                const SizedBox(height: 14),
+                FilledButton.tonalIcon(
+                  onPressed: onOpenAiStudio,
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                  label: const Text('没有想要的站点？试试 AI 一键写源'),
+                ),
+              ],
+            ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }

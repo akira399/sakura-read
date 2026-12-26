@@ -250,11 +250,16 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     String? author,
     String? intro,
     bool preserveMeta = false,
+    int? bookType,
   }) async {
     final b = byId(id);
     if (b == null || b.format != BookFormat.online) return;
     b.path = path;
     b.sourceUrl = sourceUrl;
+    if (bookType != null) {
+      b.bookType = bookType;
+      b.mangaMode = bookType == 2;
+    }
     b.chapters
       ..clear()
       ..addAll(chapters);

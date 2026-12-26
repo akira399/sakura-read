@@ -212,26 +212,26 @@ class SakuraBookUnfoldRoute<T> extends PageRouteBuilder<T> {
               ),
             );
           }
-          return AnimatedBuilder(
-            animation: curved,
-            child: child,
-            builder: (context, pageChild) {
-              final t = curved.value.clamp(0.0, 1.0);
-              final angle = (1.0 - t) * -0.38;
-              final scale = 0.93 + 0.07 * t;
-              final matrix = Matrix4.identity()
-                ..setEntry(3, 2, 0.0014)
-                ..scaleByDouble(scale, scale, 1.0, 1.0)
-                ..rotateY(angle);
-              return Opacity(
-                opacity: t,
-                child: Transform(
+          return FadeTransition(
+            opacity: curved,
+            child: AnimatedBuilder(
+              animation: curved,
+              child: RepaintBoundary(child: child),
+              builder: (context, pageChild) {
+                final t = curved.value.clamp(0.0, 1.0);
+                final angle = (1.0 - t) * -0.38;
+                final scale = 0.93 + 0.07 * t;
+                final matrix = Matrix4.identity()
+                  ..setEntry(3, 2, 0.0014)
+                  ..scaleByDouble(scale, scale, 1.0, 1.0)
+                  ..rotateY(angle);
+                return Transform(
                   alignment: Alignment.centerLeft,
                   transform: matrix,
                   child: pageChild,
-                ),
-              );
-            },
+                );
+              },
+            ),
           );
         },
       );

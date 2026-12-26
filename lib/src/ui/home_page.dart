@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../source/subscription_link.dart';
 import '../source/http_client.dart';
 
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:ui' as ui;
+
+import 'package:fast_gbk/fast_gbk.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +30,7 @@ import 'recent_page.dart';
 import 'settings_page.dart';
 import 'shelf_page.dart';
 import 'source/discover_page.dart';
+import 'source/source_import_preview_sheet.dart';
 import 'storage_permission_page.dart';
 import 'update_dialog.dart';
 import 'widgets/pet_guide_overlay.dart';
@@ -131,7 +135,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 分派被打开的文件：txt / epub → 导入书架并打开；json → 导入书源。
   Future<void> _handleOpenedFile(String path) async {
     if (!mounted) return;
-    if (path.startsWith('legado:')) {
+    final lower = path.toLowerCase();
+    if (lower.startsWith('legado:') || lower.startsWith('yuedu:')) {
       try {
         final url = subscriptionUrl(path);
         final ok = await showDialog<bool>(
@@ -152,23 +157,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
         if (ok != true) return;
-        final client = SourceHttpClient();
+        final client = SourceHttpClient(allowBadCertificates: true);
         try {
-          final response = await client.get(url, retries: 0);
-          if (!response.ok) throw StateError('请求失败');
-          final report = widget.sourceStore.importFromText(response.body);
-          await widget.sourceStore.flush();
-          if (mounted) {
+          final response = await client.get(url, retries: 1);
+          if (!response.ok) {
+            throw SourceHttpException('HTTP ${response.statusCode}');
+          }
+          final preview = await SourceStore.parseTextAsync(response.body);
+          if (!mounted) return;
+          if (!preview.ok) {
+            throw FormatException(preview.error ?? '未解析到有效书源');
+          }
+          final report = await showSourceImportPreviewSheet(
+            context,
+            store: widget.sourceStore,
+            preview: preview,
+            title: '订阅书源预览',
+          );
+          if (mounted && report != null) {
             ScaffoldMessenger.of(context)
                 .showSnackBar(SnackBar(content: Text(report.summary)));
           }
         } finally {
           client.close();
         }
-      } catch (_) {
+      } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('订阅导入失败，请检查地址与网络')));
+              .showSnackBar(SnackBar(content: Text('订阅导入失败：$e')));
         }
       }
       return;
@@ -178,14 +194,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : '';
     final messenger = ScaffoldMessenger.of(context);
 
-    if (ext == 'json') {
-      // 书源文件
-      messenger.showSnackBar(const SnackBar(content: Text('正在导入书源…')));
-      final report = await widget.sourceStore.importFromFile(path);
-      if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text(report.summary)));
-      setState(() => _index = 0); // 导入书源后停留书架无意义，回书架
+    Future<void> importSourceFile(String filePath) async {
+      messenger.showSnackBar(const SnackBar(content: Text('正在解析书源…')));
+      try {
+        final raw = await SourceStore.readSourceFileText(filePath);
+        final preview = await SourceStore.parseTextAsync(raw);
+        if (!mounted) return;
+        if (!preview.ok) {
+          messenger.showSnackBar(
+            SnackBar(content: Text(preview.error ?? '未解析到有效书源')),
+          );
+          return;
+        }
+        final report = await showSourceImportPreviewSheet(
+          context,
+          store: widget.sourceStore,
+          preview: preview,
+          title: '导入书源预览',
+        );
+        if (mounted && report != null) {
+          messenger.showSnackBar(SnackBar(content: Text(report.summary)));
+          setState(() => _index = 0);
+        }
+      } catch (e) {
+        if (mounted) {
+          messenger.showSnackBar(SnackBar(content: Text('导入书源失败：$e')));
+        }
+      }
+    }
+
+    if (ext == 'json' || ext == 'zip') {
+      await importSourceFile(path);
       return;
+    }
+
+    if (ext == 'txt' || ext.isEmpty) {
+      try {
+        final headBytes = await File(path)
+            .openRead(0, 4096)
+            .fold<List<int>>([], (a, b) => a..addAll(b));
+        String head;
+        try {
+          head = utf8.decode(headBytes);
+        } on FormatException {
+          head = gbk.decode(headBytes, allowMalformed: true);
+        }
+        if (SourceStore.looksLikeBookSourceText(head)) {
+          await importSourceFile(path);
+          return;
+        }
+      } catch (_) {}
     }
 
     if (ext == 'txt' || ext == 'epub') {

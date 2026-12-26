@@ -28,19 +28,22 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
-    // 点一下桌宠 → 冒出台词气泡。
-    // 注意：桌宠同时绑定了 onTap 与 onDoubleTap，单击回调要等双击判定
-    // 窗口（约 300ms）过去后才会触发。
-    await tester.tap(find.byKey(const ValueKey('pet_positioned')));
+    // 双击摸头 → 直接冒出台词气泡（单击会展开环形菜单并收起气泡）。
+    final petFinder = find.byKey(const ValueKey('pet_positioned'));
+    await tester.tap(petFinder);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(petFinder);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 50));
 
-    // 气泡是该子树里唯一的 RichText
+    // 气泡文字包含摸头积分提示（其余 RichText 为爱心图标字形）
     final bubble = find.descendant(
       of: find.byKey(const ValueKey('pet_positioned')),
-      matching: find.byType(RichText),
+      matching: find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText().contains('（+'),
+      ),
     );
-    expect(bubble, findsOneWidget, reason: '点击后应出现台词气泡');
+    expect(bubble, findsOneWidget, reason: '双击摸头后应出现台词气泡');
 
     final style = tester.widget<RichText>(bubble).text.style!;
     expect(

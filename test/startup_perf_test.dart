@@ -73,7 +73,7 @@ void main() {
     expect(decoded.containsKey('webdavPass'), isFalse);
   });
 
-  test('SourceStore.ensureBuiltinSources 二次调用在内置源无变更时零写盘、零通知', () async {
+  test('SourceStore.ensureBuiltinSources 无内置书源时零写盘、零通知', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final dir = Directory.systemTemp.createTempSync('sakura_builtin_noop_');
     addTearDown(() {
@@ -83,19 +83,14 @@ void main() {
     final store = SourceStore(dirsOverride: dirs);
     await store.load();
 
-    final firstChanged = await store.ensureBuiltinSources();
-    expect(firstChanged, greaterThan(0));
-    final sourcesFile = File('${dir.path}/book_sources.json');
-    expect(sourcesFile.existsSync(), isTrue);
-    await sourcesFile.setLastModified(DateTime(2021, 5, 1));
-
     var notifyCount = 0;
     store.addListener(() => notifyCount++);
 
-    final secondChanged = await store.ensureBuiltinSources();
-    expect(secondChanged, 0);
+    final changed = await store.ensureBuiltinSources();
+    expect(changed, 0);
     expect(notifyCount, 0);
-    expect(sourcesFile.lastModifiedSync().year, 2021);
+    expect(File('${dir.path}/book_sources.json').existsSync(), isFalse);
+    store.dispose();
   });
 
   testWidgets('HomePage 懒加载次级页签：启动仅构建书架，切页后再按需挂载发现/最近/设置', (tester) async {

@@ -21,6 +21,14 @@ import 'legado_native_engine.dart';
 import 'models.dart';
 import 'webview_engine.dart';
 
+/// 同一本书的一个来源变体（书源 + 该源下的搜索结果）。
+class OnlineBookVariant {
+  const OnlineBookVariant(this.source, this.book);
+
+  final BookSource source;
+  final SearchBook book;
+}
+
 /// 详情页解析结果。
 class OnlineBookInfo {
   const OnlineBookInfo({
@@ -32,6 +40,7 @@ class OnlineBookInfo {
     this.lastChapter,
     this.updateTime,
     this.chapters = const [],
+    this.statusCode,
   });
 
   final String? name;
@@ -42,6 +51,7 @@ class OnlineBookInfo {
   final String? lastChapter;
   final String? updateTime;
   final List<ChapterRef> chapters;
+  final int? statusCode;
 }
 
 /// 在线书籍服务。
@@ -58,15 +68,29 @@ class OnlineBookService {
   // ---------- 详情 / 目录 ----------
 
   /// 抓取详情页并解析（含目录；目录为空且有 tocUrl 规则时单独请求）。
-  Future<OnlineBookInfo> fetchInfo(BookSource source, String bookUrl) async {
+  Future<OnlineBookInfo> fetchInfo(
+    BookSource source,
+    String bookUrl, {
+    SearchBook? seed,
+  }) async {
     if (LegadoNativeEngine.isAvailable) {
       try {
-        final native = await LegadoNativeEngine.getBookInfo(source, bookUrl);
-        if (native != null &&
-            (native.chapters.isNotEmpty ||
-                (native.name?.isNotEmpty ?? false))) {
-          return native;
+        final native = await LegadoNativeEngine.getBookInfo(
+          source,
+          bookUrl,
+          seed: seed,
+        );
+        if (native != null) {
+          if (native.chapters.isNotEmpty ||
+              (native.name?.isNotEmpty ?? false)) {
+            return native;
+          }
+          if (native.statusCode != null && native.statusCode! >= 400) {
+            throw SourceHttpException('HTTP ${native.statusCode}');
+          }
         }
+      } on SourceHttpException {
+        rethrow;
       } catch (_) {
         // Fallback to Dart engine below if native call fails unexpectedly
       }
@@ -324,6 +348,8 @@ class OnlineBookService {
     BookSource source,
     String chapterUrl, {
     String nextChapterUrl = '',
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
   }) async {
     if (LegadoNativeEngine.isAvailable && !_flag(source.extra['webView'])) {
       try {
@@ -331,6 +357,8 @@ class OnlineBookService {
           source,
           chapterUrl,
           nextChapterUrl: nextChapterUrl,
+          book: book,
+          chapter: chapter,
         );
         if (nativeText != null && nativeText.trim().isNotEmpty) {
           return cleanChapterText(nativeText);
@@ -399,6 +427,165 @@ class OnlineBookService {
       cleaned = applyContentReplaceRegex(cleaned, repRule);
     }
     return cleaned;
+  }
+
+  /// Build anti-hotlink HTTP headers for manga/cover images from a [BookSource].
+  static Map<String, String> buildSourceImageHeaders(
+    BookSource source, {
+    String refererUrl = '',
+  }) {
+    final headers = <String, String>{};
+    final rawHeader = source.header?.trim() ?? '';
+    if (rawHeader.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(rawHeader);
+        if (decoded is Map) {
+          for (final e in decoded.entries) {
+            final k = e.key.toString().trim();
+            final v = e.value?.toString() ?? '';
+            if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
+          }
+        }
+      } catch (_) {}
+    }
+    final hasReferer = headers.keys.any((k) => k.toLowerCase() == 'referer');
+    if (!hasReferer) {
+      final ref = refererUrl.trim().isNotEmpty
+          ? refererUrl.trim()
+          : source.bookSourceUrl.trim();
+      if (ref.isNotEmpty) headers['Referer'] = ref;
+    }
+    final hasUa = headers.keys.any((k) => k.toLowerCase() == 'user-agent');
+    if (!hasUa) {
+      headers['User-Agent'] =
+          'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+    }
+    return headers;
+  }
+
+  /// Extract a playable audio URL + optional headers from raw rule output/HTML.
+  static ResolvedAudioTrack? extractAudioTrackFromRaw(
+    String raw, {
+    String baseUrl = '',
+    Map<String, String> baseHeaders = const {},
+  }) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final headers = Map<String, String>.from(baseHeaders);
+    String candidate = '';
+
+    String stripOptions(String urlWithOpts) {
+      final idx = urlWithOpts.indexOf(',{');
+      if (idx > 0 && urlWithOpts.trimRight().endsWith('}')) {
+        final optText = urlWithOpts.substring(idx + 1).trim();
+        try {
+          final parsed = jsonDecode(optText);
+          if (parsed is Map && parsed['headers'] is Map) {
+            for (final e in (parsed['headers'] as Map).entries) {
+              final k = e.key.toString().trim();
+              final v = e.value?.toString() ?? '';
+              if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
+            }
+          }
+        } catch (_) {}
+        return urlWithOpts.substring(0, idx).trim();
+      }
+      return urlWithOpts.trim();
+    }
+
+    if ((trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
+        !trimmed.contains('<') &&
+        !trimmed.contains('\n')) {
+      candidate = stripOptions(trimmed);
+    } else {
+      if (trimmed.contains('<')) {
+        try {
+          final frag = html_parser.parseFragment(trimmed);
+          final el = frag.querySelector(
+            'audio[src], audio[data-src], source[src], source[data-src]',
+          );
+          final src =
+              (el?.attributes['src'] ?? el?.attributes['data-src'] ?? '')
+                  .trim();
+          if (src.isNotEmpty) {
+            candidate = baseUrl.isNotEmpty ? resolveUrl(src, baseUrl) : src;
+          }
+        } catch (_) {}
+      }
+      if (candidate.isEmpty) {
+        final mediaRe = RegExp(
+          r'''https?://[^\s"'<>\\]+?\.(?:mp3|m4a|aac|ogg|wav|flac|m3u8|mp4)(?:\?[^\s"'<>\\]*)?''',
+          caseSensitive: false,
+        );
+        final m = mediaRe.firstMatch(trimmed);
+        if (m != null) {
+          candidate = stripOptions(m.group(0)!);
+        }
+      }
+      if (candidate.isEmpty) {
+        final anyRe = RegExp(
+          r'''https?://[^\s"'<>\\]+''',
+          caseSensitive: false,
+        );
+        final m = anyRe.firstMatch(trimmed);
+        if (m != null) candidate = stripOptions(m.group(0)!);
+      }
+      if (candidate.isEmpty &&
+          !trimmed.contains(' ') &&
+          !trimmed.contains('<')) {
+        candidate = baseUrl.isNotEmpty
+            ? resolveUrl(stripOptions(trimmed), baseUrl)
+            : stripOptions(trimmed);
+      }
+    }
+    if (candidate.isEmpty) return null;
+    final hasRef = headers.keys.any((k) => k.toLowerCase() == 'referer');
+    if (!hasRef && baseUrl.isNotEmpty) headers['Referer'] = baseUrl;
+    return ResolvedAudioTrack(url: candidate, headers: headers);
+  }
+
+  /// Resolve an audiobook chapter stream URL + playback headers.
+  Future<ResolvedAudioTrack?> fetchAudioTrack(
+    BookSource source,
+    String chapterUrl, {
+    Map<String, dynamic>? book,
+    Map<String, dynamic>? chapter,
+  }) async {
+    if (LegadoNativeEngine.isAvailable) {
+      try {
+        final native = await LegadoNativeEngine.getAudioTrack(
+          source,
+          chapterUrl,
+          book: book,
+          chapter: chapter,
+        );
+        if (native != null && native.url.isNotEmpty) return native;
+      } catch (_) {}
+    }
+    final baseHeaders = buildSourceImageHeaders(source, refererUrl: chapterUrl);
+    final contentRule = source.contentRule?.content?.trim() ?? '';
+    if (contentRule.isEmpty) {
+      return extractAudioTrackFromRaw(
+        chapterUrl,
+        baseUrl: source.bookSourceUrl,
+        baseHeaders: baseHeaders,
+      );
+    }
+    final html = await _getHtml(source, chapterUrl);
+    final engine = AnalyzeRule(
+      html,
+      baseUrl: chapterUrl,
+      sourceKey: source.bookSourceUrl,
+      cookieBridge: _client,
+      httpAsync: _client.asJsAsyncHttpCallback(timeout: _httpTimeout),
+    );
+    final raw = await engine.getStringAsync(contentRule) ?? '';
+    return extractAudioTrackFromRaw(
+      raw.isNotEmpty ? raw : html,
+      baseUrl: chapterUrl,
+      baseHeaders: baseHeaders,
+    );
   }
 
   /// 应用书源 `ruleContent.replaceRegex`（兼容 `##pattern##replacement` 或纯正则删除）。

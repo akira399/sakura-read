@@ -137,6 +137,7 @@ class ReaderTopBar extends StatelessWidget {
     this.onSearchBook,
     this.onOpenEpubOriginal,
     this.onDownloadWholeBook,
+    this.onShowSourceSwitch,
     this.onOpenChapterSource,
     this.onAskBook,
     this.onShowMore,
@@ -157,14 +158,19 @@ class ReaderTopBar extends StatelessWidget {
   final VoidCallback? onSearchBook;
   final VoidCallback? onOpenEpubOriginal;
   final VoidCallback? onDownloadWholeBook;
+  final VoidCallback? onShowSourceSwitch;
   final VoidCallback? onOpenChapterSource;
   final VoidCallback? onAskBook;
   final VoidCallback? onShowMore;
+
+  static const _actionConstraints = BoxConstraints(minWidth: 40, minHeight: 40);
+  static const _actionPadding = EdgeInsets.all(8);
 
   @override
   Widget build(BuildContext context) {
     final palette = ReaderChromePalette.from(bg, Theme.of(context).colorScheme);
     final b = book;
+    final isOnline = b?.format == BookFormat.online;
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
@@ -184,11 +190,13 @@ class ReaderTopBar extends StatelessWidget {
           child: SafeArea(
             bottom: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 2, 6, 10),
+              padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
               child: Row(
                 children: [
                   IconButton(
                     onPressed: onBack,
+                    constraints: _actionConstraints,
+                    padding: _actionPadding,
                     icon: Icon(
                       Icons.arrow_back_rounded,
                       color: palette.foreground,
@@ -257,57 +265,11 @@ class ReaderTopBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (onSearchBook != null)
-                    IconButton(
-                      onPressed: onSearchBook,
-                      icon: Icon(
-                        Icons.search_rounded,
-                        color: palette.foreground,
-                      ),
-                      tooltip: '书内搜索',
-                    ),
-                  IconButton(
-                    onPressed: onShowAnnotations,
-                    icon: Badge(
-                      isLabelVisible: annotationCount > 0,
-                      label: Text('$annotationCount'),
-                      child: Icon(
-                        Icons.edit_note_rounded,
-                        color: palette.foreground,
-                      ),
-                    ),
-                    tooltip: '划线笔记',
-                  ),
-                  IconButton(
-                    onPressed: onShowXray,
-                    icon: Icon(
-                      Icons.groups_2_outlined,
-                      color: palette.foreground,
-                    ),
-                    tooltip: '人物',
-                  ),
-                  IconButton(
-                    onPressed: onShowChapters,
-                    icon: Icon(
-                      Icons.format_list_bulleted_rounded,
-                      color: palette.foreground,
-                    ),
-                    tooltip: '目录',
-                  ),
-                  if (b?.format == BookFormat.epub &&
-                      onOpenEpubOriginal != null)
-                    IconButton(
-                      tooltip: '原书排版（插图与注释）',
-                      icon: Icon(
-                        Icons.auto_stories_outlined,
-                        color: palette.foreground,
-                      ),
-                      onPressed: onOpenEpubOriginal,
-                    ),
-                  if (b?.format == BookFormat.online &&
-                      onDownloadWholeBook != null)
+                  if (isOnline && onDownloadWholeBook != null)
                     IconButton(
                       onPressed: onDownloadWholeBook,
+                      constraints: _actionConstraints,
+                      padding: _actionPadding,
                       icon: Icon(
                         offlineProgress != null
                             ? Icons.cloud_sync_rounded
@@ -316,19 +278,45 @@ class ReaderTopBar extends StatelessWidget {
                       ),
                       tooltip: '离线缓存',
                     ),
-                  if (currentChapterUrl != null && onOpenChapterSource != null)
+                  if (isOnline && onShowSourceSwitch != null)
                     IconButton(
-                      onPressed: onOpenChapterSource,
+                      onPressed: onShowSourceSwitch,
+                      constraints: _actionConstraints,
+                      padding: _actionPadding,
                       icon: Icon(
-                        Icons.open_in_new_rounded,
+                        Icons.swap_horiz_rounded,
                         color: palette.foreground,
                       ),
-                      tooltip: '查看本章来源',
+                      tooltip: '换源',
+                    ),
+                  if (!isOnline && onSearchBook != null)
+                    IconButton(
+                      onPressed: onSearchBook,
+                      constraints: _actionConstraints,
+                      padding: _actionPadding,
+                      icon: Icon(
+                        Icons.search_rounded,
+                        color: palette.foreground,
+                      ),
+                      tooltip: '书内搜索',
+                    ),
+                  if (b?.format == BookFormat.epub &&
+                      onOpenEpubOriginal != null)
+                    IconButton(
+                      tooltip: '原书排版（插图与注释）',
+                      constraints: _actionConstraints,
+                      padding: _actionPadding,
+                      icon: Icon(
+                        Icons.auto_stories_outlined,
+                        color: palette.foreground,
+                      ),
+                      onPressed: onOpenEpubOriginal,
                     ),
                   if (onAskBook != null)
                     IconButton(
                       onPressed: onAskBook,
-                      visualDensity: VisualDensity.compact,
+                      constraints: _actionConstraints,
+                      padding: _actionPadding,
                       icon: Icon(
                         Icons.auto_awesome_outlined,
                         color: palette.foreground,
@@ -338,6 +326,8 @@ class ReaderTopBar extends StatelessWidget {
                   if (onShowMore != null)
                     IconButton(
                       onPressed: onShowMore,
+                      constraints: _actionConstraints,
+                      padding: _actionPadding,
                       icon: Icon(
                         Icons.more_vert_rounded,
                         color: palette.foreground,

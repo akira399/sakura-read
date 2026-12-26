@@ -128,9 +128,9 @@ const List<LocalModelSpec> localModelCatalog = [
     name: 'Gemma 4 E2B',
     params: 'E2B',
     license: 'Apache-2.0',
-    bytes: 2588147712,
+    bytes: 2481831936,
     fileName: 'gemma-4-e2b-it.litertlm',
-    summary: 'Google 2026 端侧强力小模型（约 2.4 GB，2/4/8-bit QAT 混合量化），综合推理与多语言表现优异，推荐大内存机型选用。',
+    summary: 'Google 2026 端侧强力小模型（约 2.3 GB，2/4/8-bit QAT 混合量化），综合推理与多语言表现优异，推荐大内存机型选用。',
     mirrors: [
       'https://modelscope.cn/models/litert-community/gemma-4-E2B-it-litert-lm/resolve/master/gemma-4-E2B-it.litertlm',
       'https://hf-mirror.com/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm',
@@ -538,11 +538,11 @@ class LocalModelManager extends ChangeNotifier {
       final path = await modelPath();
       final file = File(path);
       final isCustom = _selectedId == 'custom' && _customModelPath.isNotEmpty;
-      final exists =
-          await file.exists() &&
-          (isCustom
-              ? await file.length() > 0
-              : await file.length() == spec.bytes);
+      final fileLen = await file.exists() ? await file.length() : 0;
+      final exists = isCustom
+          ? fileLen > 0
+          : fileLen > 0 &&
+                (spec.bytes <= 0 || fileLen >= (spec.bytes * 0.5).round());
       final info = await LocalLlmEngine.info();
       final loaded = info?['loaded'] == true;
       final loadedPath = info?['path'] as String?;
@@ -606,24 +606,33 @@ class LocalModelManager extends ChangeNotifier {
     Object? lastError;
     for (final url in spec.mirrors) {
       try {
-        var offset = await tmp.exists() ? await tmp.length() : 0;
-        if (offset > spec.bytes) {
-          await tmp.delete();
-          offset = 0;
-        }
-        if (offset == spec.bytes) {
-          await tmp.rename(path);
-          _phase = LocalModelPhase.downloaded;
-          _received = offset;
-          _notify(force: true);
-          return;
-        }
         final metadata = File('$path.part.meta');
         Map<String, dynamic> previous = {};
         try {
           previous =
               jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
         } catch (_) {}
+        final savedExpected = previous['expectedBytes'] as int?;
+        final knownTotal = (savedExpected != null && savedExpected > 0)
+            ? savedExpected
+            : spec.bytes;
+        var offset = await tmp.exists() ? await tmp.length() : 0;
+        if (knownTotal > 0 && offset > knownTotal) {
+          await tmp.delete();
+          offset = 0;
+        }
+        if (knownTotal > 0 &&
+            offset == knownTotal &&
+            (savedExpected != null ? previous['url'] == url : true)) {
+          if (await target.exists()) await target.delete();
+          await tmp.rename(path);
+          if (await metadata.exists()) await metadata.delete();
+          _phase = LocalModelPhase.downloaded;
+          _received = offset;
+          _total = offset;
+          _notify(force: true);
+          return;
+        }
         final validator = previous['validator'] as String? ?? '';
         if (offset > 0 && (previous['url'] != url || validator.isEmpty)) {
           offset = 0;
@@ -646,17 +655,32 @@ class LocalModelManager extends ChangeNotifier {
             uri: Uri.parse(url),
           );
         }
+        int expectedBytes;
         if (response.statusCode == 206) {
           final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
               .firstMatch(response.headers['content-range'] ?? '');
-          if (range == null ||
-              int.parse(range[1]!) != offset ||
-              int.parse(range[3]!) != spec.bytes) {
+          if (range == null || int.parse(range[1]!) != offset) {
             throw const HttpException('续传范围不匹配，已保留下载进度');
           }
+          final total = int.parse(range[3]!);
+          if (savedExpected != null &&
+              savedExpected > 0 &&
+              total != savedExpected) {
+            throw const HttpException('续传范围不匹配，已保留下载进度');
+          }
+          expectedBytes = total;
         } else {
           offset = 0;
+          final cl = response.contentLength;
+          expectedBytes = (cl != null && cl > 0) ? cl : spec.bytes;
         }
+        if (spec.bytes >= 1024 * 1024 &&
+            expectedBytes > 0 &&
+            expectedBytes < 1024 * 1024) {
+          throw const HttpException('模型响应大小异常');
+        }
+        _total = expectedBytes > 0 ? expectedBytes : spec.bytes;
+        _notify();
         await metadata.writeAsString(
           jsonEncode({
             'url': url,
@@ -664,6 +688,7 @@ class LocalModelManager extends ChangeNotifier {
                 response.headers['etag'] ??
                 response.headers['last-modified'] ??
                 '',
+            'expectedBytes': expectedBytes,
           }),
           flush: true,
         );
@@ -681,7 +706,7 @@ class LocalModelManager extends ChangeNotifier {
               _notify(force: true);
               return;
             }
-            if (received + chunk.length > spec.bytes) {
+            if (expectedBytes > 0 && received + chunk.length > expectedBytes) {
               throw const HttpException('模型响应大小异常');
             }
             sink.add(chunk);
@@ -695,11 +720,12 @@ class LocalModelManager extends ChangeNotifier {
           await sink.close();
         }
         final length = await tmp.length();
-        if (spec.bytes > 0 && length != spec.bytes) {
-          throw FileSystemException('文件不完整（$length / ${spec.bytes}）');
+        if (expectedBytes > 0 && length != expectedBytes) {
+          throw FileSystemException('文件不完整（$length / $expectedBytes）');
         }
         if (await target.exists()) await target.delete();
         await tmp.rename(path);
+        if (await metadata.exists()) await metadata.delete();
         _received = length;
         _total = length;
         _phase = LocalModelPhase.downloaded;

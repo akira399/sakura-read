@@ -5,22 +5,40 @@ import android.os.Handler
 import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * MethodChannel bridge exposing the native Kotlin Legado 3.0 engine to Dart.
  */
 object LegadoMethodChannel {
     private const val CHANNEL = "sakuraread/legado_engine"
-    private val executor = Executors.newCachedThreadPool()
+    private val threadCounter = AtomicInteger(1)
+    private val executor = ThreadPoolExecutor(
+        4,
+        12,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(256),
+        ThreadFactory { runnable ->
+            Thread(runnable, "legado-worker-${threadCounter.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun register(context: Context, messenger: BinaryMessenger) {
         LegadoRuntimeStore.init(context)
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
-            executor.execute {
-                try {
-                    val value: Any? = when (call.method) {
+            try {
+                executor.execute {
+                    try {
+                        val value: Any? = when (call.method) {
                         "ping" -> "ok"
                         "search" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
@@ -41,13 +59,54 @@ object LegadoMethodChannel {
                         "getBookInfo" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
                             val bookUrl = call.argument<String>("bookUrl") ?: ""
-                            LegadoWebBook.getBookInfo(sourceJson, bookUrl)
+                            val bookJson = call.argument<String>("bookJson")
+                            LegadoWebBook.getBookInfo(sourceJson, bookUrl, bookJson)
                         }
                         "getContent" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
                             val chapterUrl = call.argument<String>("chapterUrl") ?: ""
                             val nextChapterUrl = call.argument<String>("nextChapterUrl") ?: ""
-                            LegadoWebBook.getContent(sourceJson, chapterUrl, nextChapterUrl)
+                            val bookJson = call.argument<String>("bookJson")
+                            val chapterJson = call.argument<String>("chapterJson")
+                            LegadoWebBook.getContent(sourceJson, chapterUrl, nextChapterUrl, bookJson, chapterJson)
+                        }
+                        "getAudioTrack" -> {
+                            val sourceJson = call.argument<String>("sourceJson") ?: "{}"
+                            val chapterUrl = call.argument<String>("chapterUrl") ?: ""
+                            val bookJson = call.argument<String>("bookJson")
+                            val chapterJson = call.argument<String>("chapterJson")
+                            LegadoWebBook.getContent(sourceJson, chapterUrl, "", bookJson, chapterJson)
+                        }
+                        "fetchImageBytes" -> {
+                            val sourceJson = call.argument<String>("sourceJson") ?: "{}"
+                            val imageUrl = call.argument<String>("imageUrl") ?: ""
+                            val refererUrl = call.argument<String>("refererUrl") ?: ""
+                            if (imageUrl.isNotBlank()) {
+                                LegadoWebBook.fetchImageBytes(sourceJson, imageUrl, refererUrl)
+                            } else {
+                                ByteArray(0)
+                            }
+                        }
+                        "setCookie" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            val cookie = call.argument<String>("cookie") ?: ""
+                            if (url.isNotEmpty()) LegadoHttpClient.setCookie(url, cookie)
+                            true
+                        }
+                        "getCookie" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            if (url.isNotEmpty()) LegadoHttpClient.pullWebViewCookie(url) else ""
+                        }
+                        "removeCookie" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            if (url.isNotEmpty()) LegadoHttpClient.removeCookie(url)
+                            true
+                        }
+                        "runLoginAction" -> {
+                            val sourceJson = call.argument<String>("sourceJson") ?: "{}"
+                            val actionJs = call.argument<String>("actionJs") ?: ""
+                            val loginInfoJson = call.argument<String>("loginInfoJson")
+                            LegadoWebBook.runLoginAction(sourceJson, actionJs, loginInfoJson)
                         }
                         "getReview" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
@@ -85,11 +144,16 @@ object LegadoMethodChannel {
                             return@execute
                         }
                     }
-                    mainHandler.post { result.success(value) }
-                } catch (e: Exception) {
-                    mainHandler.post {
-                        result.error("legado_engine_error", e.message ?: e.toString(), null)
+                        mainHandler.post { result.success(value) }
+                    } catch (t: Throwable) {
+                        mainHandler.post {
+                            result.error("legado_engine_error", t.message ?: t.toString(), null)
+                        }
                     }
+                }
+            } catch (_: RejectedExecutionException) {
+                mainHandler.post {
+                    result.error("legado_busy", "书源引擎任务队列已满，请稍后再试", null)
                 }
             }
         }

@@ -651,9 +651,13 @@ class _PetOverlayState extends State<PetOverlay>
           _maxX = maxX;
 
           final snapLeft = _dx < maxX / 2;
-          final effectiveLeft = _dockedSide < 0
+          // 说话气泡显示或菜单展开时临时解除靠边半隐藏，避免气泡被屏幕边缘裁切。
+          final effectiveDocked = (_line != null || _menuOpen || _dragging)
+              ? 0
+              : _dockedSide;
+          final effectiveLeft = effectiveDocked < 0
               ? -_dockPeekHide
-              : (_dockedSide > 0
+              : (effectiveDocked > 0
                     ? constraints.maxWidth - _size + _dockPeekHide
                     : _dx);
 
@@ -674,7 +678,7 @@ class _PetOverlayState extends State<PetOverlay>
               final petCenter = Offset(
                 snapLeft
                     ? effectiveLeft + _size / 2
-                    : (_dockedSide > 0
+                    : (effectiveDocked > 0
                           ? constraints.maxWidth - _size / 2 + _dockPeekHide
                           : _dx + _size / 2),
                 _dy + _size / 2,
@@ -706,9 +710,12 @@ class _PetOverlayState extends State<PetOverlay>
                       left: snapLeft ? effectiveLeft : null,
                       right: snapLeft
                           ? null
-                          : (_dockedSide > 0
+                          : (effectiveDocked > 0
                                 ? -_dockPeekHide
-                                : constraints.maxWidth - _dx - _size),
+                                : (constraints.maxWidth - _dx - _size).clamp(
+                                    _line != null ? 8.0 : 0.0,
+                                    constraints.maxWidth,
+                                  )),
                       top: _dy,
                       child: Listener(
                         onPointerDown: (e) => _updateLookFromGlobal(e.position),

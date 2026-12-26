@@ -8,9 +8,9 @@ import 'widgets/sakura_petals.dart';
 ///
 /// 同意后才进入书架与新手引导；不同意则退出应用。
 ///
-/// 为什么要这一步：樱读内置了第三方书源，用户需要在使用前知道
-/// 「正文内容来自第三方站点、版权归原作者」这件事，避免误以为
-/// 软件本身提供内容。同类工具类应用通常都会在首启做一次确认。
+/// 为什么要这一步：樱读支持用户自行导入第三方书源，用户需要在使用前知道
+/// 「本软件不内置任何书源，正文内容均来自用户自行导入的第三方站点、版权归原作者」
+/// 这件事，避免误以为软件本身提供内容。同类工具类应用通常都会在首启做一次确认。
 class AgreementGate extends StatelessWidget {
   const AgreementGate({super.key, required this.prefs, required this.child});
 

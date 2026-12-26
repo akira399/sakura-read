@@ -111,6 +111,52 @@ class BookGridCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (book.bookType == 1 || book.bookType == 2 || book.mangaMode)
+                  Positioned(
+                    top: compact ? 5 : 7,
+                    right: compact ? 5 : 7,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color:
+                            (book.bookType == 1
+                                    ? const Color(0xFF0EA5E9)
+                                    : const Color(0xFFF59E0B))
+                                .withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(6),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.18),
+                            blurRadius: 4,
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            book.bookType == 1
+                                ? Icons.headphones_rounded
+                                : Icons.collections_rounded,
+                            size: 10,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            book.bookType == 1 ? '有声' : '漫画',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (book.pinned)
                   Positioned(
                     top: compact ? 5 : 7,

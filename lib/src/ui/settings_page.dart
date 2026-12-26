@@ -853,11 +853,17 @@ class _SettingsTopHeader extends StatelessWidget {
                         vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: sakura.card,
+                        color: isPop
+                            ? sakura.card
+                            : scheme.surfaceContainerHighest.withValues(
+                                alpha: isDark ? 0.55 : 0.62,
+                              ),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
-                          color: isPop ? sakura.inkPrimary : sakura.hairline,
-                          width: isPop ? 1.5 : 1,
+                          color: isPop
+                              ? sakura.inkPrimary
+                              : sakura.hairline.withValues(alpha: 0.7),
+                          width: isPop ? 1.5 : 0.8,
                         ),
                         boxShadow: isPop
                             ? [
@@ -866,13 +872,7 @@ class _SettingsTopHeader extends StatelessWidget {
                                   offset: const Offset(2, 2),
                                 ),
                               ]
-                            : [
-                                BoxShadow(
-                                  color: sakura.coverShadow.withAlpha(18),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
+                            : null,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,

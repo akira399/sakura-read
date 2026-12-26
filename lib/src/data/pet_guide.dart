@@ -114,7 +114,7 @@ const List<PetGuideStep> petGuideSteps = [
   PetGuideStep(
     id: 'discover',
     anchorId: 'nav_discover',
-    text: '想找新书就点「发现」——里面是内置的在线书源，按分类挑就行。\n书源失效了也不怕，设置里能导入新的。',
+    text: '想看网络书籍就点「发现」——先在设置 → 书源管理导入自己的书源，就能按分类逛或搜书啦。',
     hint: '点一下「发现」',
   ),
   // ── 第 4 站：底部常驻入口 ──

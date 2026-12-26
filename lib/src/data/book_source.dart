@@ -189,7 +189,22 @@ class OnlineBookContent implements BookContent {
     if (href.isEmpty) {
       throw StateError('章节缺少链接（第 ${index + 1} 章）');
     }
-    final text = await _service.fetchChapterText(source, href);
+    final nextHref = index + 1 < book.chapters.length
+        ? (book.chapters[index + 1].href ?? '').trim()
+        : '';
+    final text = await _service.fetchChapterText(
+      source,
+      href,
+      nextChapterUrl: nextHref,
+      book: {
+        'name': book.title,
+        'author': book.author,
+        'bookUrl': book.path,
+        'origin': source.bookSourceUrl,
+        'originName': source.bookSourceName,
+      },
+      chapter: {'title': chapter.title, 'url': href, 'index': index},
+    );
     if (text.trim().isEmpty) {
       throw StateError('正文为空（站点可能拦截或改版）');
     }

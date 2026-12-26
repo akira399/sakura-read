@@ -82,10 +82,10 @@ class SearchBook {
       coverUrl: _s(m['coverUrl']),
       bookUrl: _s(m['bookUrl']),
       tocUrl: _s(m['tocUrl']),
-      latestChapterTitle: _s(m['latestChapterTitle']),
+      latestChapterTitle: _s(m['latestChapterTitle']) ?? _s(m['lastChapter']),
       latestChapterUrl: _s(m['latestChapterUrl']),
       wordCount: _s(m['wordCount']),
-      time: _s(m['time']),
+      time: _s(m['time']) ?? _s(m['updateTime']),
     );
   }
 

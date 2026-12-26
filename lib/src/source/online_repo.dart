@@ -38,15 +38,58 @@ class SourceSearchResult {
 String normalizeSearchText(String? s) =>
     (s ?? '').trim().replaceAll(RegExp(r'[\s\u3000]+'), '').toLowerCase();
 
-/// 多源搜索结果合并键：书名 + 作者（去空白、忽略常见装饰后缀）。
+/// 归一化书名：去空白、小写、忽略末尾常见装饰括号（如「（大结局）」「【完结】」）。
+String normalizeBookTitle(String? raw) {
+  var name = normalizeSearchText(raw);
+  name = name.replaceAll(RegExp(r'[（(【\[][^（(【\[]*[）)】\]]$'), '');
+  return name;
+}
+
+/// 清理供 UI 展示的作者名（移除 `作者：` / `作者:` / `著：` / `文/` 等常见前缀）。
+String cleanDisplayAuthor(String? raw) {
+  var a = (raw ?? '').trim();
+  if (a.isEmpty) return '';
+  a = a.replaceFirst(
+    RegExp(r'^(作者|著|文|编著|原创)\s*[:：/／]?\s*', caseSensitive: false),
+    '',
+  );
+  a = a.replaceFirst(RegExp(r'\s*著$'), '');
+  return a.trim();
+}
+
+/// 归一化作者名（供跨源合并与精准匹配）：去前缀、空白、标点并转小写。
+String normalizeAuthorName(String? raw) {
+  var a = cleanDisplayAuthor(raw);
+  a = a.replaceAll(RegExp(r'[\s\u3000·•.,，。:：/／_\-]+'), '').toLowerCase();
+  return a;
+}
+
+/// 精准匹配候选书是否与目标书是同一本书（过滤《剑来仙剑》《剑来江湖》等衍生/无关书）。
+bool isExactSourceMatch(
+  SearchBook candidate, {
+  required String bookTitle,
+  String bookAuthor = '',
+}) {
+  final targetTitle = normalizeBookTitle(bookTitle);
+  final candTitle = normalizeBookTitle(candidate.name);
+  if (targetTitle.isEmpty || candTitle.isEmpty) return false;
+  if (candTitle != targetTitle) return false;
+  final targetAuthor = normalizeAuthorName(bookAuthor);
+  final candAuthor = normalizeAuthorName(candidate.author);
+  if (targetAuthor.isNotEmpty && candAuthor.isNotEmpty) {
+    return candAuthor == targetAuthor ||
+        candAuthor.contains(targetAuthor) ||
+        targetAuthor.contains(candAuthor);
+  }
+  return true;
+}
+
+/// 多源搜索结果合并键：书名 + 作者（去空白、忽略常见装饰后缀与作者前缀）。
 ///
 /// 同键的书视为「同一本书的不同来源」，在搜索页合并为一条，
 /// 详情页可在各来源间切换。
 String bookMergeKey(SearchBook b) {
-  var name = normalizeSearchText(b.name);
-  // 去掉结尾的装饰括号（如「（大结局）」「【完结】」），增强跨源匹配
-  name = name.replaceAll(RegExp(r'[（(【\[][^（(【\[]*[）)】\]]$'), '');
-  return '$name|${normalizeSearchText(b.author)}';
+  return '${normalizeBookTitle(b.name)}|${normalizeAuthorName(b.author)}';
 }
 
 /// 搜索相关性分数（越高越相关）——用于搜索结果与换源候选排序。
@@ -156,16 +199,17 @@ class OnlineRepo {
   RateGate _gateFor(BookSource s) =>
       _gates.putIfAbsent(s.bookSourceUrl, () => RateGate(s.concurrentRate));
 
-  /// 对所有启用的书源并发搜索。
+  /// 对所有启用的书源（或 [sourcesOverride] 指定范围）并发搜索。
   ///
   /// 每个源完成（成功或失败）时回调 [onSourceDone]；返回按书源顺序排列的完整结果。
   Future<List<SourceSearchResult>> searchAll(
     String key, {
     int page = 1,
+    List<BookSource>? sourcesOverride,
     void Function(SourceSearchResult r)? onSourceDone,
   }) async {
     _cancelled = false;
-    final sources = store.enabled;
+    final sources = sourcesOverride ?? store.enabled;
     final results = <SourceSearchResult>[];
     if (sources.isEmpty) return results;
 

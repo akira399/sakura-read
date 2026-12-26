@@ -57,25 +57,8 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="legado" android:host="import"/>
-            </intent-filter>
-            <intent-filter android:label="用樱读打开">
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="content"/>
-                <data android:mimeType="text/plain"/>
-                <data android:mimeType="application/epub+zip"/>
-                <data android:mimeType="application/pdf"/>
-                <data android:mimeType="application/json"/>
-                <data android:mimeType="application/octet-stream"/>
-            </intent-filter>
-            <!-- 文件关联 ②：file:// + 扩展名
-                 （老式文件管理器 / 无 MIME 来源，按路径匹配 .txt/.epub/.json） -->
-            <intent-filter android:label="导入樱读书源">
-                <action android:name="android.intent.action.VIEW"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="legado" android:host="import"/>
+                <data android:scheme="yuedu" android:host="import"/>
+                <data android:scheme="yuedu" android:host="booksource"/>
             </intent-filter>
             <intent-filter android:label="用樱读打开">
                 <action android:name="android.intent.action.VIEW"/>

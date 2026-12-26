@@ -43,11 +43,19 @@ class PageImageBlock extends PageBlock {
 
 /// 一页的字符范围 `[start, end)` 与可选的图文混排 / 段间距块列表。
 class PageSlice {
-  const PageSlice(this.start, this.end, {this.blocks = const []});
+  const PageSlice(
+    this.start,
+    this.end, {
+    this.blocks = const [],
+    this.adjustedLineHeight,
+  });
 
   final int start;
   final int end;
   final List<PageBlock> blocks;
+
+  /// 满页纯文本底部基线微调后的行高倍数（仅用于消除不同段间距数量导致的末行落差）。
+  final double? adjustedLineHeight;
 
   bool get hasImages => blocks.any((b) => b is PageImageBlock);
 }
@@ -155,6 +163,8 @@ class PaginatorSession {
     }
 
     final blocks = <PageBlock>[];
+    final blockHeights = <double>[];
+    final blockLines = <int>[];
     var cursor = offset;
     var remH = size.height;
     var hasImage = false;
@@ -267,8 +277,8 @@ class PaginatorSession {
         }
 
         final para = text.substring(cursor, paraEnd);
-        final paraH = _measure(_painter, para, style, size.width, align: align);
-        if (paraH <= remH) {
+        final measured = _measureBlock(para);
+        if (measured.height <= remH) {
           blocks.add(
             PageTextBlock(
               start: cursor,
@@ -277,30 +287,40 @@ class PaginatorSession {
               bottomGap: pGap,
             ),
           );
-          remH -= paraH + pGap;
+          blockHeights.add(measured.height);
+          blockLines.add(measured.lines);
+          remH -= measured.height + pGap;
           cursor = _skipNewlinesBounded(text, paraEnd, segmentEnd);
         } else {
           final fitted = _fitEndInHeight(text, cursor, paraEnd, remH);
           if (fitted > cursor) {
+            final sliceText = text.substring(cursor, fitted);
+            final fittedMeasured = _measureBlock(sliceText);
             blocks.add(
               PageTextBlock(
                 start: cursor,
                 end: fitted,
-                text: text.substring(cursor, fitted),
+                text: sliceText,
                 bottomGap: 0,
               ),
             );
+            blockHeights.add(fittedMeasured.height);
+            blockLines.add(fittedMeasured.lines);
             cursor = fitted;
           } else if (blocks.isEmpty) {
             final forced = cursor + 1;
+            final sliceText = text.substring(cursor, forced);
+            final forcedMeasured = _measureBlock(sliceText);
             blocks.add(
               PageTextBlock(
                 start: cursor,
                 end: forced,
-                text: text.substring(cursor, forced),
+                text: sliceText,
                 bottomGap: 0,
               ),
             );
+            blockHeights.add(forcedMeasured.height);
+            blockLines.add(forcedMeasured.lines);
             cursor = forced;
           }
           brokeMidSegment = true;
@@ -316,7 +336,84 @@ class PaginatorSession {
     if (!hasImage && pGap <= 0) {
       return PageSlice(offset, cursor);
     }
-    return PageSlice(offset, cursor, blocks: blocks);
+    double? adjustedLineHeight;
+    final hasMoreContent =
+        _skipNewlinesBounded(text, cursor, text.length) < text.length;
+    if (!hasImage &&
+        pGap > 0 &&
+        hasMoreContent &&
+        blocks.isNotEmpty &&
+        blockHeights.length == blocks.length) {
+      final usedHeight =
+          blockHeights.fold<double>(0.0, (a, b) => a + b) +
+          (blocks.length - 1) * pGap;
+      final fontSize = style.fontSize ?? 18.0;
+      final baseHeight = style.height ?? 1.5;
+      final singleLineH = fontSize * baseHeight;
+      final targetH = size.height - 0.5;
+      final slack = targetH - usedHeight;
+      if (slack > 0.5 && slack <= singleLineH + pGap + 2.0) {
+        final gapCount = blocks.length - 1;
+        final baseTextH = blockHeights.fold<double>(0.0, (a, b) => a + b);
+        final totalLines = blockLines.fold<int>(0, (a, b) => a + b);
+        var actualTextH = baseTextH;
+        final maxSoftGap = min(8.0, max(4.0, pGap * 0.5));
+        if ((gapCount == 0 || slack > gapCount * maxSoftGap) &&
+            totalLines >= 2 &&
+            fontSize > 0 &&
+            baseTextH > 0) {
+          final maxTextH = targetH - gapCount * pGap;
+          if (maxTextH > baseTextH + 0.5) {
+            var lo = baseHeight;
+            var hi = min(
+              baseHeight * 1.18,
+              baseHeight * (maxTextH / baseTextH) * 1.05,
+            );
+            var best = baseHeight;
+            var bestTextH = baseTextH;
+            for (var iter = 0; iter < 7; iter++) {
+              final mid = (lo + hi) / 2;
+              final h = _measureBlocksTextHeight(
+                blocks,
+                style.copyWith(height: mid),
+              );
+              if (h <= maxTextH) {
+                best = mid;
+                bestTextH = h;
+                lo = mid;
+              } else {
+                hi = mid;
+              }
+            }
+            if (best > baseHeight + 0.001) {
+              adjustedLineHeight = best;
+              actualTextH = bestTextH;
+            }
+          }
+        }
+        final finalSlack = targetH - (actualTextH + gapCount * pGap);
+        if (gapCount > 0 && finalSlack > 0.1) {
+          final extraPerGap = min(finalSlack / gapCount, singleLineH * 0.45);
+          for (var i = 0; i < blocks.length; i++) {
+            final b = blocks[i];
+            if (b is PageTextBlock) {
+              blocks[i] = PageTextBlock(
+                start: b.start,
+                end: b.end,
+                text: b.text,
+                bottomGap: i + 1 < blocks.length ? pGap + extraPerGap : 0,
+              );
+            }
+          }
+        }
+      }
+    }
+    return PageSlice(
+      offset,
+      cursor,
+      blocks: blocks,
+      adjustedLineHeight: adjustedLineHeight,
+    );
   }
 
   static int _skipNewlinesBounded(String text, int offset, int limit) {
@@ -432,12 +529,54 @@ class PaginatorSession {
         hi = mid - 1;
       }
     }
-    return best < offset ? offset : best;
+    if (best < offset) return offset;
+    return _applyKinsoku(text, offset, best, upperBound);
+  }
+
+  /// 中文避头点（行首禁则）与避尾点：防止句号/逗号/右引号等孤零零掉到下一页开头。
+  static const String _lineStartForbidden = '。，、；：？！…—·》」』】）〕〉’”.,!?;:)]}';
+  static const String _lineEndForbidden = '《「『【（〔〈‘“([{';
+
+  static int _applyKinsoku(String text, int offset, int end, int upperBound) {
+    if (end <= offset + 2 || end >= upperBound) return end;
+    final nextChar = text[end];
+    if (!_lineStartForbidden.contains(nextChar)) return end;
+    final prevChar = text[end - 1];
+    if (prevChar == '\n') return end;
+    var adjusted = end - 1;
+    // 连带避头标点前的一个字一起移到下一页（避免上一页尾字 + 下一页孤立标点）。
+    if (adjusted > offset + 2 &&
+        _lineEndForbidden.contains(text[adjusted - 1])) {
+      adjusted--;
+    }
+    if (adjusted <= offset + 1) return end;
+    return adjusted;
   }
 
   /// 跳过页首换行。
   int skipLeadingNewlines(String text, int offset) =>
       Paginator._skipNewlines(text, offset);
+
+  ({double height, int lines}) _measureBlock(String text) {
+    _painter.textAlign = align;
+    _painter.text = TextSpan(text: text, style: style);
+    _painter.layout(maxWidth: size.width);
+    final lines = max(1, _painter.computeLineMetrics().length);
+    return (height: _painter.height, lines: lines);
+  }
+
+  double _measureBlocksTextHeight(List<PageBlock> blocks, TextStyle testStyle) {
+    var total = 0.0;
+    _painter.textAlign = align;
+    for (final b in blocks) {
+      if (b is PageTextBlock) {
+        _painter.text = TextSpan(text: b.text, style: testStyle);
+        _painter.layout(maxWidth: size.width);
+        total += _painter.height;
+      }
+    }
+    return total;
+  }
 
   void dispose() {
     _painter.dispose();

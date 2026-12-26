@@ -29,6 +29,9 @@ import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
 /**
  * Shared persistent storage for Legado source variables, login headers/info, and disk/memory cache.
  */
@@ -148,6 +151,31 @@ object LegadoRuntimeStore {
     fun deleteMemory(key: String) {
         memoryCache.remove(key)
     }
+
+    fun getBookVariable(bookKey: String, key: String = ""): String {
+        if (bookKey.isBlank()) return ""
+        val storeKey = if (key.isBlank()) bookKey else "$bookKey::$key"
+        return prefs("legado_book_vars")?.getString(storeKey, "") ?: ""
+    }
+
+    fun putBookVariable(bookKey: String, key: String, value: String) {
+        if (bookKey.isBlank()) return
+        val storeKey = if (key.isBlank()) bookKey else "$bookKey::$key"
+        prefs("legado_book_vars")?.edit()?.putString(storeKey, value)?.apply()
+    }
+
+    fun getOrCreateDeviceId(): String {
+        val p = prefs("legado_device") ?: return "0000000000000000"
+        val existing = p.getString("android_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val generated = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        p.edit().putString("android_id", generated).apply()
+        return generated
+    }
+
+    fun getJsLibCache(url: String): String? = getCache("jslib::$url")
+
+    fun putJsLibCache(url: String, code: String) = putCache("jslib::$url", code, 7 * 86400)
 }
 
 /**
@@ -186,7 +214,7 @@ class LegadoRhinoRuntime(
             val scope = ImporterTopLevel(cx)
 
             val javaObj = JavaHostObject(this, sourceJson)
-            val sourceObj = SourceHostObject(sourceKey, sourceTag)
+            val sourceObj = SourceHostObject(sourceJson, sourceKey, sourceTag)
             val cookieObj = CookieHostObject(sourceKey)
             val cacheObj = CacheHostObject()
             val consoleObj = ConsoleHostObject(logs)
@@ -205,30 +233,79 @@ class LegadoRhinoRuntime(
                 ScriptableObject.putProperty(scope, "title", RhinoContext.javaToJS(title, scope))
             }
             if (book != null) {
-                ScriptableObject.putProperty(scope, "book", RhinoContext.javaToJS(HashMap(book), scope))
+                ScriptableObject.putProperty(scope, "book", RhinoContext.javaToJS(BookHostObject(sourceKey, book), scope))
             }
             if (chapter != null) {
-                ScriptableObject.putProperty(scope, "chapter", RhinoContext.javaToJS(HashMap(chapter), scope))
+                ScriptableObject.putProperty(scope, "chapter", RhinoContext.javaToJS(ChapterHostObject(chapter), scope))
             }
 
-            // Preload source.jsLib when present
-            val jsLib = sourceJson.optString("jsLib", "")
-            if (jsLib.isNotBlank() && !jsLib.trimStart().startsWith("{")) {
-                try {
-                    cx.evaluateString(scope, jsLib, "jsLib", 1, null)
-                } catch (e: Exception) {
-                    logs.add("jsLib warn: ${e.message}")
-                }
+            // Preload source.jsLib (supports inline JS, direct URL, or JSON map {name: url})
+            val jsLib = sourceJson.optString("jsLib", "").trim()
+            if (jsLib.isNotEmpty()) {
+                preloadJsLib(cx, scope, jsLib)
             }
 
             val rawOut = cx.evaluateString(scope, script, sourceTag.ifBlank { "rule.js" }, 1, null)
             unwrapJs(rawOut)
-        } catch (e: Exception) {
-            logs.add("JS error: ${e.message}")
+        } catch (t: Throwable) {
+            logs.add("JS error: ${t.message ?: t.javaClass.simpleName}")
             null
         } finally {
-            RhinoContext.exit()
+            try {
+                RhinoContext.exit()
+            } catch (_: Throwable) {
+            }
         }
+    }
+
+    private fun preloadJsLib(cx: RhinoContext, scope: ImporterTopLevel, jsLib: String) {
+        fun evalCode(name: String, code: String) {
+            if (code.isBlank()) return
+            try {
+                cx.evaluateString(scope, code, name, 1, null)
+            } catch (t: Throwable) {
+                logs.add("jsLib($name) warn: ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+        fun fetchCached(url: String): String {
+            val cached = LegadoRuntimeStore.getJsLibCache(url)
+            if (!cached.isNullOrBlank()) return cached
+            return try {
+                val resp = LegadoHttpClient.execute(ParsedUrlRequest(url = url))
+                if (resp.statusCode in 200..299 && resp.body.isNotBlank()) {
+                    LegadoRuntimeStore.putJsLibCache(url, resp.body)
+                    resp.body
+                } else {
+                    ""
+                }
+            } catch (t: Throwable) {
+                logs.add("jsLib fetch($url) warn: ${t.message ?: t.javaClass.simpleName}")
+                ""
+            }
+        }
+        if (jsLib.startsWith("{")) {
+            try {
+                val obj = JSONObject(jsLib)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val name = keys.next()
+                    val v = obj.optString(name, "").trim()
+                    if (v.startsWith("http://", true) || v.startsWith("https://", true)) {
+                        evalCode(name, fetchCached(v))
+                    } else if (v.isNotEmpty()) {
+                        evalCode(name, v)
+                    }
+                }
+            } catch (t: Throwable) {
+                logs.add("jsLib json warn: ${t.message ?: t.javaClass.simpleName}")
+            }
+            return
+        }
+        if (jsLib.startsWith("http://", true) || jsLib.startsWith("https://", true)) {
+            evalCode("jsLib", fetchCached(jsLib))
+            return
+        }
+        evalCode("jsLib", jsLib)
     }
 
     private fun unwrapJs(v: Any?): Any? {
@@ -298,66 +375,126 @@ class LegadoRhinoRuntime(
         fun ajax(urlStr: String): String {
             return try {
                 val req = LegadoAnalyzeUrl.buildRequest(urlStr, runtime.getActiveBaseUrl(), sourceJson, runtime)
-                LegadoHttpClient.execute(req).body
+                LegadoHttpClient.execute(
+                    req,
+                    sourceKey = sourceJson.optString("bookSourceUrl", ""),
+                    concurrentRate = sourceJson.optString("concurrentRate", "")
+                ).body
             } catch (e: Exception) {
                 runtime.logs.add("ajax error ($urlStr): ${e.message}")
                 ""
             }
         }
 
-        fun ajaxAll(urlList: List<String>): List<LegadoHttpResponse> {
+        fun ajaxAll(urlList: List<String>): List<JsHttpResponse> {
             return urlList.map { u ->
                 try {
                     val req = LegadoAnalyzeUrl.buildRequest(u, runtime.getActiveBaseUrl(), sourceJson, runtime)
-                    LegadoHttpClient.execute(req)
-                } catch (e: Exception) {
-                    LegadoHttpResponse(u, "", 500, emptyMap())
+                    JsHttpResponse(LegadoHttpClient.execute(req))
+                } catch (_: Exception) {
+                    JsHttpResponse(LegadoHttpResponse(u, "", 500, emptyMap()))
                 }
             }
         }
 
-        fun get(urlStr: String, headers: Map<String, String>): String {
+        fun get(urlStr: String, headers: Any?): JsHttpResponse {
             return try {
                 val req = ParsedUrlRequest(
                     url = LegadoAnalyzeUrl.resolveUrl(urlStr, runtime.getActiveBaseUrl()),
                     method = "GET",
-                    headers = LinkedHashMap(headers)
+                    headers = toStringMap(headers)
                 )
-                LegadoHttpClient.execute(req).body
+                JsHttpResponse(LegadoHttpClient.execute(req))
             } catch (e: Exception) {
                 runtime.logs.add("get error: ${e.message}")
-                ""
+                JsHttpResponse(LegadoHttpResponse(urlStr, "", 500, emptyMap()))
             }
         }
 
-        fun post(urlStr: String, body: String, headers: Map<String, String>): String {
+        fun post(urlStr: String, body: Any?): JsHttpResponse = post(urlStr, body, null)
+
+        fun post(urlStr: String, body: Any?, headers: Any?): JsHttpResponse {
             return try {
                 val req = ParsedUrlRequest(
                     url = LegadoAnalyzeUrl.resolveUrl(urlStr, runtime.getActiveBaseUrl()),
                     method = "POST",
-                    body = body,
-                    headers = LinkedHashMap(headers)
+                    body = body?.toString() ?: "",
+                    headers = toStringMap(headers)
                 )
-                LegadoHttpClient.execute(req).body
+                JsHttpResponse(LegadoHttpClient.execute(req))
             } catch (e: Exception) {
                 runtime.logs.add("post error: ${e.message}")
-                ""
+                JsHttpResponse(LegadoHttpResponse(urlStr, "", 500, emptyMap()))
             }
         }
 
-        fun connect(urlStr: String): String = ajax(urlStr)
+        fun connect(urlStr: String): JsHttpResponse = connect(urlStr, null)
 
-        fun head(urlStr: String, headers: Map<String, String> = emptyMap()): Int {
+        fun connect(urlStr: String, header: Any?): JsHttpResponse {
+            return try {
+                val req = LegadoAnalyzeUrl.buildRequest(urlStr, runtime.getActiveBaseUrl(), sourceJson, runtime)
+                val mergedHeaders = LinkedHashMap(req.headers)
+                mergedHeaders.putAll(toStringMap(header))
+                JsHttpResponse(LegadoHttpClient.execute(req.copy(headers = mergedHeaders)))
+            } catch (e: Exception) {
+                runtime.logs.add("connect error ($urlStr): ${e.message}")
+                JsHttpResponse(LegadoHttpResponse(urlStr, "", 500, emptyMap()))
+            }
+        }
+
+        fun head(urlStr: String, headers: Any? = null): Int {
             return try {
                 val req = ParsedUrlRequest(
                     url = LegadoAnalyzeUrl.resolveUrl(urlStr, runtime.getActiveBaseUrl()),
                     method = "HEAD",
-                    headers = LinkedHashMap(headers)
+                    headers = toStringMap(headers)
                 )
                 LegadoHttpClient.execute(req).statusCode
             } catch (_: Exception) {
                 0
             }
+        }
+
+        fun startBrowser(url: String, title: String = ""): String {
+            runtime.logs.add("[browser] $title $url".trim())
+            return ""
+        }
+
+        fun startBrowserAwait(url: String, title: String = ""): JsHttpResponse {
+            runtime.logs.add("[browserAwait] $title $url".trim())
+            val resolved = LegadoAnalyzeUrl.resolveUrl(url, runtime.getActiveBaseUrl())
+            return try {
+                JsHttpResponse(LegadoHttpClient.executeWebView(ParsedUrlRequest(url = resolved, useWebView = true)))
+            } catch (e: Exception) {
+                JsHttpResponse(LegadoHttpResponse(resolved, "", 500, emptyMap()))
+            }
+        }
+
+        private fun toStringMap(raw: Any?): LinkedHashMap<String, String> {
+            val out = linkedMapOf<String, String>()
+            if (raw == null) return out
+            when (raw) {
+                is Map<*, *> -> {
+                    for ((k, v) in raw) {
+                        if (k != null && v != null) out[k.toString()] = v.toString()
+                    }
+                }
+                is String -> {
+                    val t = raw.trim()
+                    if (t.startsWith("{")) {
+                        try {
+                            val obj = JSONObject(t)
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                out[k] = obj.optString(k, "")
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            return out
         }
 
         fun webView(html: String?, url: String?, js: String?): String {
@@ -392,16 +529,33 @@ class LegadoRhinoRuntime(
             return LegadoParsers.parseElements(runtime.getActiveContent(), rule, runtime.getActiveBaseUrl())
         }
 
+        fun getElement(rule: String): Any? {
+            return LegadoParsers.parseElements(runtime.getActiveContent(), rule, runtime.getActiveBaseUrl()).firstOrNull()
+        }
+
         // --- Crypto / Encoding ---
 
         fun base64Encode(str: String): String =
             Base64.encodeToString(str.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+        fun base64Encode(str: String, flags: Int): String =
+            Base64.encodeToString(str.toByteArray(Charsets.UTF_8), flags)
 
         fun base64Encode(bytes: ByteArray): String =
             Base64.encodeToString(bytes, Base64.NO_WRAP)
 
         fun base64Decode(str: String): String = try {
             String(Base64.decode(str.trim(), Base64.DEFAULT), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun base64Decode(str: String, flagsOrCharset: Any?): String = try {
+            when (flagsOrCharset) {
+                is Number -> String(Base64.decode(str.trim(), flagsOrCharset.toInt()), Charsets.UTF_8)
+                is String -> String(Base64.decode(str.trim(), Base64.DEFAULT), Charset.forName(flagsOrCharset))
+                else -> base64Decode(str)
+            }
         } catch (_: Exception) {
             ""
         }
@@ -482,6 +636,81 @@ class LegadoRhinoRuntime(
             ""
         }
 
+        fun digestBase64Str(str: String, algorithm: String): String = try {
+            val md = MessageDigest.getInstance(algorithm)
+            Base64.encodeToString(md.digest(str.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun sha1(str: String): String = digestHex(str, "SHA-1")
+
+        fun sha256(str: String): String = digestHex(str, "SHA-256")
+
+        fun HMacHex(data: String, algorithm: String, key: String): String = hmacHex(data, algorithm, key)
+
+        fun hmacHex(data: String, algorithm: String, key: String): String = try {
+            val algo = normalizeHmacAlgo(algorithm)
+            val mac = Mac.getInstance(algo)
+            mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), algo))
+            mac.doFinal(data.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun HMacBase64(data: String, algorithm: String, key: String): String = hmacBase64(data, algorithm, key)
+
+        fun hmacBase64(data: String, algorithm: String, key: String): String = try {
+            val algo = normalizeHmacAlgo(algorithm)
+            val mac = Mac.getInstance(algo)
+            mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), algo))
+            Base64.encodeToString(mac.doFinal(data.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+
+        private fun normalizeHmacAlgo(raw: String): String = when (raw.lowercase().replace("-", "").replace("_", "")) {
+            "hmacmd5", "md5" -> "HmacMD5"
+            "hmacsha1", "sha1" -> "HmacSHA1"
+            "hmacsha256", "sha256" -> "HmacSHA256"
+            "hmacsha384", "sha384" -> "HmacSHA384"
+            "hmacsha512", "sha512" -> "HmacSHA512"
+            else -> raw
+        }
+
+        fun aesDecodeToString(data: Any?, key: Any?, transformation: String = "AES/ECB/PKCS5Padding", iv: Any? = null): String = try {
+            createSymmetricCrypto(transformation, key, iv).decryptStr(toBytes(data))
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun aesBase64DecodeToString(str: String, key: Any?, transformation: String = "AES/ECB/PKCS5Padding", iv: Any? = null): String = try {
+            val cipherBytes = Base64.decode(str.trim(), Base64.DEFAULT)
+            createSymmetricCrypto(transformation, key, iv).decryptStr(cipherBytes)
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun aesDecodeArgsBase64Str(str: String, key: Any?, transformation: String = "AES/ECB/PKCS5Padding", iv: Any? = null): String =
+            aesBase64DecodeToString(str, key, transformation, iv)
+
+        fun aesBase64DecodeToByteArray(str: String, key: Any?, transformation: String = "AES/ECB/PKCS5Padding", iv: Any? = null): ByteArray = try {
+            val cipherBytes = Base64.decode(str.trim(), Base64.DEFAULT)
+            createSymmetricCrypto(transformation, key, iv).decrypt(cipherBytes)
+        } catch (_: Exception) {
+            ByteArray(0)
+        }
+
+        fun aesEncodeToBase64String(data: Any?, key: Any?, transformation: String = "AES/ECB/PKCS5Padding", iv: Any? = null): String = try {
+            val enc = createSymmetricCrypto(transformation, key, iv).encrypt(toBytes(data))
+            Base64.encodeToString(enc, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+
+        fun aesEncodeToString(data: Any?, key: Any?, transformation: String = "AES/ECB/PKCS5Padding", iv: Any? = null): String =
+            aesEncodeToBase64String(data, key, transformation, iv)
+
         private fun toBytes(v: Any?): ByteArray = when (v) {
             is ByteArray -> v
             is String -> v.toByteArray(Charsets.UTF_8)
@@ -502,14 +731,24 @@ class LegadoRhinoRuntime(
             str
         }
 
-        fun timeFormat(timeMs: Long): String {
-            return SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(timeMs))
+        fun timeFormat(timeMs: Any?): String {
+            val ms = when (timeMs) {
+                is Number -> timeMs.toLong()
+                is String -> timeMs.toLongOrNull() ?: System.currentTimeMillis()
+                else -> System.currentTimeMillis()
+            }
+            return SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(ms))
         }
 
-        fun timeFormatUTC(timeMs: Long, format: String = "yyyy-MM-dd'T'HH:mm:ss'Z'"): String {
+        fun timeFormatUTC(timeMs: Any?, format: String = "yyyy-MM-dd'T'HH:mm:ss'Z'"): String {
+            val ms = when (timeMs) {
+                is Number -> timeMs.toLong()
+                is String -> timeMs.toLongOrNull() ?: System.currentTimeMillis()
+                else -> System.currentTimeMillis()
+            }
             return SimpleDateFormat(format, Locale.US).apply {
                 timeZone = TimeZone.getTimeZone("UTC")
-            }.format(Date(timeMs))
+            }.format(Date(ms))
         }
 
         fun htmlFormat(str: String): String {
@@ -525,16 +764,132 @@ class LegadoRhinoRuntime(
                 .trim()
         }
 
-        fun t2s(text: String): String = text
-        fun s2t(text: String): String = text
+        fun t2s(text: String): String = LegadoChineseConvert.t2s(text)
+        fun s2t(text: String): String = LegadoChineseConvert.s2t(text)
+
+        fun toNumChapter(s: String?): String? = LegadoChineseConvert.toNumChapter(s)
+
+        fun splitNotBlank(str: String, vararg regex: String): Array<String> {
+            var list = listOf(str)
+            for (r in regex) {
+                val pat = try {
+                    Regex(r)
+                } catch (_: Exception) {
+                    continue
+                }
+                list = list.flatMap { it.split(pat) }
+            }
+            return list.map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+        }
+
+        fun androidId(): String = LegadoRuntimeStore.getOrCreateDeviceId()
+
+        fun deviceID(): String = androidId()
 
         fun randomUUID(): String = java.util.UUID.randomUUID().toString()
     }
 
     @Suppress("unused")
-    class SourceHostObject(private val sourceKey: String, private val sourceTag: String) {
+    class JsHttpResponse(private val resp: LegadoHttpResponse) {
+        fun body(): String = resp.body
+        fun url(): String = resp.url
+        fun code(): Int = resp.statusCode
+        fun headers(): Map<String, String> = resp.headers
+        fun header(name: String): String {
+            resp.headers[name]?.let { return it }
+            return resp.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value ?: ""
+        }
+        fun cookies(): Map<String, String> {
+            val out = linkedMapOf<String, String>()
+            for ((k, v) in resp.headers) {
+                if (k.equals("Set-Cookie", ignoreCase = true)) {
+                    val first = v.substringBefore(';').trim()
+                    val eq = first.indexOf('=')
+                    if (eq > 0) out[first.substring(0, eq).trim()] = first.substring(eq + 1).trim()
+                }
+            }
+            return out
+        }
+        override fun toString(): String = resp.body
+    }
+
+    @Suppress("unused")
+    class BookHostObject(private val sourceKey: String, data: Map<String, Any?>) {
+        private val extra = LinkedHashMap<String, Any?>(data)
+        var name: String = data["name"]?.toString() ?: ""
+        var author: String = data["author"]?.toString() ?: ""
+        var bookUrl: String = data["bookUrl"]?.toString() ?: ""
+        var tocUrl: String = data["tocUrl"]?.toString() ?: ""
+        var origin: String = data["origin"]?.toString() ?: sourceKey
+        var originName: String = data["originName"]?.toString() ?: ""
+        var coverUrl: String = data["coverUrl"]?.toString() ?: ""
+        var intro: String = data["intro"]?.toString() ?: ""
+        var kind: String = data["kind"]?.toString() ?: ""
+        var wordCount: String = data["wordCount"]?.toString() ?: ""
+        var latestChapterTitle: String = data["latestChapterTitle"]?.toString() ?: data["lastChapter"]?.toString() ?: ""
+        var durChapterTitle: String = data["durChapterTitle"]?.toString() ?: ""
+        var durChapterIndex: Int = (data["durChapterIndex"] as? Number)?.toInt() ?: 0
+        var type: Int = (data["type"] as? Number)?.toInt() ?: 0
+        var variable: String = data["variable"]?.toString() ?: ""
+
+        private val varKey: String get() = bookUrl.ifBlank { "${origin}::${name}" }
+
+        fun getVariable(key: String = ""): String = LegadoRuntimeStore.getBookVariable(varKey, key)
+
+        fun putVariable(key: String, value: Any?) {
+            val s = value?.toString() ?: ""
+            LegadoRuntimeStore.putBookVariable(varKey, key, s)
+            extra[key] = s
+        }
+
+        fun getCustomVariable(): String = getVariable("")
+
+        fun putCustomVariable(v: String?) = putVariable("", v ?: "")
+
+        fun get(key: String): Any? = extra[key]
+    }
+
+    @Suppress("unused")
+    class ChapterHostObject(data: Map<String, Any?>) {
+        private val extra = LinkedHashMap<String, Any?>(data)
+        var title: String = data["title"]?.toString() ?: ""
+        var url: String = data["url"]?.toString() ?: data["href"]?.toString() ?: ""
+        var bookUrl: String = data["bookUrl"]?.toString() ?: ""
+        var index: Int = (data["index"] as? Number)?.toInt() ?: 0
+        var isVolume: Boolean = data["isVolume"] as? Boolean ?: false
+        var isVip: Boolean = data["isVip"] as? Boolean ?: false
+        var isPay: Boolean = data["isPay"] as? Boolean ?: false
+        var variable: String = data["variable"]?.toString() ?: ""
+
+        fun getVariable(key: String = ""): String = extra["var::$key"]?.toString() ?: ""
+
+        fun putVariable(key: String, value: Any?) {
+            extra["var::$key"] = value?.toString() ?: ""
+        }
+    }
+
+    @Suppress("unused")
+    class SourceHostObject(
+        private val sourceJson: JSONObject,
+        private val sourceKey: String,
+        private val sourceTag: String
+    ) {
+        val bookSourceUrl: String = sourceKey
+        @JvmField
+        val key: String = sourceKey
+        val bookSourceName: String = sourceTag
+        val bookSourceGroup: String = sourceJson.optString("bookSourceGroup", "")
+        val bookSourceComment: String = sourceJson.optString("bookSourceComment", "")
+        val bookSourceType: Int = sourceJson.optInt("bookSourceType", 0)
+        val loginUrl: String = sourceJson.optString("loginUrl", "")
+        val loginUi: String = sourceJson.optString("loginUi", "")
+        val header: String = sourceJson.optString("header", "")
+        val searchUrl: String = sourceJson.optString("searchUrl", "")
+        val exploreUrl: String = sourceJson.optString("exploreUrl", "")
+
         fun getKey(): String = sourceKey
         fun getTag(): String = sourceTag
+        fun getHeaderMap(): Map<String, String> = jsonToMap(header)
         fun getVariable(): String = LegadoRuntimeStore.getSourceVariable(sourceKey)
         fun setVariable(v: String?) {
             LegadoRuntimeStore.setSourceVariable(sourceKey, v ?: "")

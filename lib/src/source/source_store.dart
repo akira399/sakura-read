@@ -6,10 +6,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
+import 'package:fast_gbk/fast_gbk.dart';
+
 import '../data/persistence.dart';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 
 import '../platform/native_bridge.dart';
 import 'models.dart';
@@ -41,6 +43,260 @@ class SourceImportReport {
   }
 }
 
+/// 书源订阅记录（支持一键刷新更新）。
+class SourceSubscription {
+  const SourceSubscription({
+    required this.url,
+    required this.name,
+    this.lastCount = 0,
+    this.lastUpdated,
+  });
+
+  final String url;
+  final String name;
+  final int lastCount;
+  final DateTime? lastUpdated;
+
+  factory SourceSubscription.fromJson(Map<String, dynamic> json) =>
+      SourceSubscription(
+        url: json['url']?.toString().trim() ?? '',
+        name: json['name']?.toString().trim() ?? '',
+        lastCount: (json['lastCount'] as num?)?.toInt() ?? 0,
+        lastUpdated: json['lastUpdated'] is String
+            ? DateTime.tryParse(json['lastUpdated'] as String)
+            : null,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'url': url,
+    'name': name,
+    'lastCount': lastCount,
+    if (lastUpdated != null) 'lastUpdated': lastUpdated!.toIso8601String(),
+  };
+}
+
+/// 书源解析预览结果（供导入预览勾选弹窗使用）。
+class SourceParsePreview {
+  const SourceParsePreview({
+    required this.items,
+    this.invalidCount = 0,
+    this.error,
+  });
+
+  final List<BookSource> items;
+  final int invalidCount;
+  final String? error;
+
+  bool get ok => error == null && items.isNotEmpty;
+}
+
+/// 去除非严格 JSON 中的单行注释 (`//`)、块注释 (`/* */`) 与尾随逗号。
+String _sanitizeLenientJson(String input) {
+  final sb = StringBuffer();
+  final len = input.length;
+  var inString = false;
+  var escaped = false;
+  var i = 0;
+  while (i < len) {
+    final c = input[i];
+    if (inString) {
+      sb.write(c);
+      if (escaped) {
+        escaped = false;
+      } else if (c == '\\') {
+        escaped = true;
+      } else if (c == '"') {
+        inString = false;
+      }
+      i++;
+      continue;
+    }
+    if (c == '"') {
+      inString = true;
+      sb.write(c);
+      i++;
+      continue;
+    }
+    if (c == '/' && i + 1 < len) {
+      final next = input[i + 1];
+      if (next == '/') {
+        i += 2;
+        while (i < len && input[i] != '\n') {
+          i++;
+        }
+        continue;
+      }
+      if (next == '*') {
+        i += 2;
+        while (i + 1 < len && !(input[i] == '*' && input[i + 1] == '/')) {
+          i++;
+        }
+        i = i + 2 <= len ? i + 2 : len;
+        continue;
+      }
+    }
+    sb.write(c);
+    i++;
+  }
+  final withoutComments = sb.toString();
+  // Remove trailing commas before `]` or `}` outside strings.
+  final out = StringBuffer();
+  inString = false;
+  escaped = false;
+  for (var j = 0; j < withoutComments.length; j++) {
+    final c = withoutComments[j];
+    if (inString) {
+      out.write(c);
+      if (escaped) {
+        escaped = false;
+      } else if (c == '\\') {
+        escaped = true;
+      } else if (c == '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (c == '"') {
+      inString = true;
+      out.write(c);
+      continue;
+    }
+    if (c == ',') {
+      var k = j + 1;
+      while (k < withoutComments.length &&
+          ' \t\r\n'.contains(withoutComments[k])) {
+        k++;
+      }
+      if (k < withoutComments.length &&
+          (withoutComments[k] == ']' || withoutComments[k] == '}')) {
+        continue;
+      }
+    }
+    out.write(c);
+  }
+  return out.toString();
+}
+
+dynamic _decodeLenientJson(String raw) {
+  final cleaned = raw.trim().replaceFirst('\uFEFF', '');
+  try {
+    return jsonDecode(cleaned);
+  } on FormatException {
+    return jsonDecode(_sanitizeLenientJson(cleaned));
+  }
+}
+
+String _decodeTextBytes(List<int> bytes) {
+  try {
+    return utf8.decode(bytes);
+  } on FormatException {
+    return gbk.decode(bytes, allowMalformed: true);
+  }
+}
+
+/// 解码书源文件字节（自动识别 UTF-8 / GBK / ZIP 书源压缩包）。
+String decodeSourceBytes(Uint8List bytes) {
+  if (bytes.length >= 4 &&
+      bytes[0] == 0x50 &&
+      bytes[1] == 0x4B &&
+      bytes[2] == 0x03 &&
+      bytes[3] == 0x04) {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final collected = <Map<String, dynamic>>[];
+    for (final file in archive.files) {
+      if (!file.isFile) continue;
+      final name = file.name;
+      if (name.startsWith('__MACOSX/') || name.contains('/__MACOSX/')) continue;
+      final base = name.split(RegExp(r'[/\\]')).last;
+      if (base.isEmpty || base.startsWith('.')) continue;
+      final dot = base.lastIndexOf('.');
+      final ext = dot < 0 ? '' : base.substring(dot + 1).toLowerCase();
+      if (ext.isNotEmpty && ext != 'json' && ext != 'txt') continue;
+      try {
+        final contentBytes = file.content as List<int>;
+        final text = _decodeTextBytes(contentBytes);
+        final decoded = _decodeLenientJson(text);
+        for (final item in _unwrapSourceList(decoded)) {
+          if (item is Map) {
+            final url = (item['bookSourceUrl'] ?? item['sourceUrl'] ?? '')
+                .toString()
+                .trim();
+            if (url.isNotEmpty) {
+              collected.add(Map<String, dynamic>.from(item));
+            }
+          }
+        }
+      } catch (_) {
+        // 跳过压缩包内非书源或损坏条目
+      }
+    }
+    if (collected.isEmpty) {
+      throw const FormatException('压缩包中未找到有效书源 JSON');
+    }
+    return jsonEncode(collected);
+  }
+  return _decodeTextBytes(bytes);
+}
+
+/// 解包常见书源仓库包装结构（`{"sources":[...]}` / `{"bookSources":[...]}` / `{"data":[...]}`）。
+List<dynamic> _unwrapSourceList(dynamic decoded) {
+  if (decoded is List) return decoded;
+  if (decoded is Map &&
+      !decoded.containsKey('bookSourceUrl') &&
+      !decoded.containsKey('sourceUrl')) {
+    for (final key in const ['sources', 'bookSources', 'data']) {
+      final inner = decoded[key];
+      if (inner is List) return inner;
+    }
+  }
+  return [decoded];
+}
+
+/// Isolate 内执行的 JSON 解析与去重（防止 1000+ 大书源包卡住 UI 线程）。
+Map<String, dynamic> _parseSourcesPayload(String rawText) {
+  final trimmed = rawText.trim().replaceFirst('\uFEFF', '');
+  if (trimmed.isEmpty) {
+    return {'error': '内容为空', 'items': const <Map<String, dynamic>>[]};
+  }
+  dynamic decoded;
+  try {
+    decoded = _decodeLenientJson(trimmed);
+  } catch (_) {
+    return {
+      'error': '不是合法的 JSON（书源应为 JSON 数组或对象）',
+      'items': const <Map<String, dynamic>>[],
+    };
+  }
+  final rawList = _unwrapSourceList(decoded);
+  final seen = <String>{};
+  final items = <Map<String, dynamic>>[];
+  var invalid = 0;
+  for (final item in rawList) {
+    try {
+      final src = BookSource.fromJson(item);
+      if (src.bookSourceUrl.isEmpty || src.bookSourceName.isEmpty) {
+        invalid++;
+        continue;
+      }
+      if (!seen.add(src.bookSourceUrl)) continue;
+      items.add(src.toJson());
+    } catch (_) {
+      invalid++;
+    }
+  }
+  if (items.isEmpty) {
+    return {
+      'error': '没有解析到有效书源（需要 bookSourceUrl 与 bookSourceName）',
+      'items': const <Map<String, dynamic>>[],
+      'invalid': invalid,
+    };
+  }
+  return {'items': items, 'invalid': invalid};
+}
+
+String _encodeSourcesPayload(Map<String, dynamic> payload) =>
+    jsonEncode(payload);
+
 /// 书源仓库（可监听，UI 依赖它刷新）。
 class SourceStore extends ChangeNotifier with ReliablePersistence {
   SourceStore({this._dirsOverride, List<BookSource>? initial}) {
@@ -52,11 +308,119 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
 
   final AppDirs? _dirsOverride;
   final List<BookSource> _sources = [];
+  final Set<String> _pinnedUrls = <String>{};
+  final List<SourceSubscription> _subscriptions = [];
   AppDirs? _dirs;
   File? _file;
   Timer? _saveTimer;
 
   List<BookSource> get sources => List.unmodifiable(_sources);
+
+  List<SourceSubscription> get subscriptions =>
+      List.unmodifiable(_subscriptions);
+
+  Set<String> get pinnedUrls => Set.unmodifiable(_pinnedUrls);
+
+  bool isPinned(String url) => _pinnedUrls.contains(url);
+
+  void togglePinned(String url) {
+    final clean = url.trim();
+    if (clean.isEmpty) return;
+    if (!_pinnedUrls.add(clean)) {
+      _pinnedUrls.remove(clean);
+    }
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void saveSubscription(SourceSubscription sub) {
+    final cleanUrl = sub.url.trim();
+    if (cleanUrl.isEmpty) return;
+    final idx = _subscriptions.indexWhere((s) => s.url == cleanUrl);
+    if (idx >= 0) {
+      _subscriptions[idx] = sub;
+    } else {
+      _subscriptions.insert(0, sub);
+    }
+    _saveSoon();
+    notifyListeners();
+  }
+
+  void removeSubscription(String url) {
+    final before = _subscriptions.length;
+    _subscriptions.removeWhere((s) => s.url == url);
+    if (_subscriptions.length != before) {
+      _saveSoon();
+      notifyListeners();
+    }
+  }
+
+  /// 拆分单个书源的 `bookSourceGroup` 字符串（兼容 `,` `，` `/` `;`）。
+  static List<String> splitGroups(String? raw) {
+    final t = (raw ?? '').trim();
+    if (t.isEmpty) return const [];
+    return t
+        .split(RegExp(r'[,，/;；]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+
+  /// 按数量降序返回全部去重书源分组。
+  List<String> get distinctGroups {
+    final counts = <String, int>{};
+    for (final s in _sources) {
+      for (final g in splitGroups(s.bookSourceGroup)) {
+        counts[g] = (counts[g] ?? 0) + 1;
+      }
+    }
+    final keys = counts.keys.toList();
+    keys.sort((a, b) {
+      final c = counts[b]!.compareTo(counts[a]!);
+      return c != 0 ? c : a.compareTo(b);
+    });
+    return keys;
+  }
+
+  /// 判断文本头部是否像书源 JSON（用于识别 `.txt` 或无后缀书源文件）。
+  static bool looksLikeBookSourceText(String head) {
+    final trimmed = head.trimLeft().replaceFirst('\uFEFF', '');
+    if (trimmed.isEmpty) return false;
+    final first = trimmed[0];
+    if (first != '[' && first != '{') return false;
+    return trimmed.contains('bookSourceUrl') ||
+        trimmed.contains('bookSourceName') ||
+        trimmed.contains('sourceUrl');
+  }
+
+  /// 读取书源文件文本（兼容 UTF-8 / GBK / ZIP；大文件放 Isolate 解码）。
+  static Future<String> readSourceFileText(String path) async {
+    final bytes = await File(path).readAsBytes();
+    if (bytes.length > 100 * 1024) {
+      return compute(decodeSourceBytes, bytes);
+    }
+    return decodeSourceBytes(bytes);
+  }
+
+  /// 异步解析大 JSON 文本供导入预览（1000+ 书源不卡主线程）。
+  static Future<SourceParsePreview> parseTextAsync(String text) async {
+    final result = await compute(_parseSourcesPayload, text);
+    final err = result['error'] as String?;
+    final invalid = (result['invalid'] as num?)?.toInt() ?? 0;
+    if (err != null) {
+      return SourceParsePreview(
+        items: const [],
+        invalidCount: invalid,
+        error: err,
+      );
+    }
+    final rawItems = result['items'] as List;
+    final items = [
+      for (final m in rawItems)
+        if (m is Map) BookSource.fromJson(m),
+    ];
+    return SourceParsePreview(items: items, invalidCount: invalid);
+  }
 
   int get enabledCount => _sources.where((s) => s.enabled).length;
 
@@ -97,6 +461,28 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
             }
           }
         }
+        if (data is Map && data['pinnedUrls'] is List) {
+          _pinnedUrls
+            ..clear()
+            ..addAll(
+              (data['pinnedUrls'] as List)
+                  .map((e) => e.toString().trim())
+                  .where((e) => e.isNotEmpty),
+            );
+        }
+        if (data is Map && data['subscriptions'] is List) {
+          _subscriptions.clear();
+          for (final item in data['subscriptions'] as List) {
+            if (item is Map) {
+              try {
+                final sub = SourceSubscription.fromJson(
+                  Map<String, dynamic>.from(item),
+                );
+                if (sub.url.isNotEmpty) _subscriptions.add(sub);
+              } catch (_) {}
+            }
+          }
+        }
       }
     } catch (_) {
       // 读取失败时以空列表启动
@@ -106,20 +492,36 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
 
   // ---------- 变更 ----------
 
-  /// 批量导入；同一 bookSourceUrl 视为更新（保留原启用状态）。
-  ({int added, int updated}) addAll(List<BookSource> items) {
+  /// 批量导入；同一 bookSourceUrl 视为更新（可选保留原启用状态与分组）。
+  ({int added, int updated}) addAll(
+    List<BookSource> items, {
+    bool keepExistingEnabled = true,
+    bool keepExistingGroup = false,
+  }) {
     var added = 0;
     var updated = 0;
+    final indexByUrl = <String, int>{
+      for (var i = 0; i < _sources.length; i++) _sources[i].bookSourceUrl: i,
+    };
     for (final s in items) {
-      final i = _sources.indexWhere((x) => x.bookSourceUrl == s.bookSourceUrl);
-      if (i >= 0) {
-        // 保留用户当前的启用状态
-        final keepEnabled = _sources[i].enabled;
-        _sources[i] = s.enabled == keepEnabled
-            ? s
-            : s.copyWith(enabled: keepEnabled);
+      final i = indexByUrl[s.bookSourceUrl];
+      if (i != null) {
+        final existing = _sources[i];
+        var next = keepExistingEnabled && s.enabled != existing.enabled
+            ? s.copyWith(enabled: existing.enabled)
+            : s;
+        if (keepExistingGroup &&
+            (existing.bookSourceGroup?.trim().isNotEmpty == true) &&
+            next.bookSourceGroup != existing.bookSourceGroup) {
+          next = BookSource.fromJson({
+            ...next.toJson(),
+            'bookSourceGroup': existing.bookSourceGroup,
+          });
+        }
+        _sources[i] = next;
         updated++;
       } else {
+        indexByUrl[s.bookSourceUrl] = _sources.length;
         _sources.add(s);
         added++;
       }
@@ -192,17 +594,18 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
     }
     dynamic decoded;
     try {
-      decoded = jsonDecode(trimmed);
+      decoded = _decodeLenientJson(trimmed);
     } catch (_) {
       return const SourceImportReport(error: '不是合法的 JSON（书源应为 JSON 数组或对象）');
     }
-    final items = BookSource.listFromJson(decoded);
+    final rawList = _unwrapSourceList(decoded);
+    final items = BookSource.listFromJson(rawList);
     if (items.isEmpty) {
       return const SourceImportReport(
         error: '没有解析到有效书源（需要 bookSourceUrl 与 bookSourceName）',
       );
     }
-    final total = decoded is List ? decoded.length : 1;
+    final total = rawList.length;
     final r = addAll(items);
     return SourceImportReport(
       added: r.added,
@@ -211,10 +614,10 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
     );
   }
 
-  /// 从文件导入。
+  /// 从文件导入（兼容 UTF-8 / GBK / ZIP 书源包）。
   Future<SourceImportReport> importFromFile(String path) async {
     try {
-      final text = await File(path).readAsString();
+      final text = await readSourceFileText(path);
       return importFromText(text);
     } catch (e) {
       return SourceImportReport(error: '读取文件失败：$e');
@@ -233,78 +636,10 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
     return _save();
   }
 
-  /// 导入 / 更新内置书源（App 启动时调用）。
+  /// 自 v2.6.0 起不再内置任何书源（规避版权与法律风险）。
   ///
-  /// - 首次启动（书源为空）：全量导入；
-  /// - 已有书源：单次 JSON 解析并对比差异，完全一致时零写入、零通知；
-  ///   有新增/变更或移除历史下线源时才增量更新并落盘。
-  Future<int> ensureBuiltinSources() async {
-    try {
-      final text = await rootBundle.loadString(
-        'assets/sources/builtin_sources.json',
-      );
-      final trimmed = text.trim().replaceFirst('\uFEFF', '');
-      if (trimmed.isEmpty) return 0;
-      final decoded = jsonDecode(trimmed);
-      final removed = _dropLegacyBuiltinSourcesDecoded(decoded);
-      final items = BookSource.listFromJson(decoded);
-      var changed = 0;
-      if (items.isNotEmpty) {
-        final indexByUrl = <String, int>{
-          for (var i = 0; i < _sources.length; i++)
-            _sources[i].bookSourceUrl: i,
-        };
-        for (final s in items) {
-          final i = indexByUrl[s.bookSourceUrl];
-          if (i == null) {
-            _sources.add(s);
-            indexByUrl[s.bookSourceUrl] = _sources.length - 1;
-            changed++;
-          } else {
-            final existing = _sources[i];
-            final candidate = s.enabled == existing.enabled
-                ? s
-                : s.copyWith(enabled: existing.enabled);
-            if (jsonEncode(existing.toJson()) !=
-                jsonEncode(candidate.toJson())) {
-              _sources[i] = candidate;
-              changed++;
-            }
-          }
-        }
-      }
-      final totalChanged = changed + removed;
-      if (totalChanged > 0) {
-        _saveSoon();
-        notifyListeners();
-        await flush();
-      }
-      return totalChanged;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  /// 按内置资产里的 `legacyBuiltinUrls` 清单移除历史内置源（复用已解码对象）。
-  ///
-  /// 只删「书源地址完全一致」的条目：用户自己导入的同名站点不受影响。
-  int _dropLegacyBuiltinSourcesDecoded(dynamic decoded) {
-    final legacy = <String>{};
-    if (decoded is List) {
-      for (final item in decoded) {
-        if (item is! Map) continue;
-        final urls = item['legacyBuiltinUrls'];
-        if (urls is List) {
-          legacy.addAll(urls.map((u) => u.toString().trim()));
-        }
-      }
-    }
-    legacy.removeWhere((u) => u.isEmpty);
-    if (legacy.isEmpty) return 0;
-    final before = _sources.length;
-    _sources.removeWhere((s) => legacy.contains(s.bookSourceUrl));
-    return before - _sources.length;
-  }
+  /// 保留空实现以兼容既有启动调用签名，返回 0 且零写盘、零通知。
+  Future<int> ensureBuiltinSources() async => 0;
 
   @override
   void dispose() {
@@ -322,15 +657,18 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
     });
   }
 
-  Future<void> _save() {
+  Future<void> _save() async {
     final file = _file;
-    if (file == null) return Future.value();
-    return writeJson(
-      file,
-      jsonEncode({
-        'version': 1,
-        'sources': _sources.map((s) => s.toJson()).toList(),
-      }),
-    );
+    if (file == null) return;
+    final payload = {
+      'version': 1,
+      'sources': _sources.map((s) => s.toJson()).toList(),
+      'pinnedUrls': _pinnedUrls.toList(),
+      'subscriptions': _subscriptions.map((s) => s.toJson()).toList(),
+    };
+    final encoded = _sources.length > 150
+        ? await compute(_encodeSourcesPayload, payload)
+        : jsonEncode(payload);
+    return writeJson(file, encoded);
   }
 }
