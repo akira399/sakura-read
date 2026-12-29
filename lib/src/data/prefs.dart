@@ -517,6 +517,9 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 聊天时把书架 / 进度 / 时长等阅读数据一起发给模型。
   bool aiIncludeReading = true;
 
+  /// 阅读器内「问书」是否默认开启防剧透（默认开启）。
+  bool aiAskSpoilerFree = true;
+
   /// 使用内置的本地小模型（离线运行，不联网、不需要 Key）。
   ///
   /// 用户反馈集中在两点：不想额外花钱配 API Key、担心阅读数据被上传。
@@ -635,6 +638,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
               );
           searchConcurrency =
               ((data['searchConcurrency'] as num?)?.toInt() ?? 8).clamp(1, 999);
+          OnlineRepo.defaultConcurrency = searchConcurrency;
           final rawHistory = data['searchHistory'];
           if (rawHistory is List) {
             searchHistory = rawHistory
@@ -740,6 +744,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           aiApiKey = data['aiApiKey'] as String? ?? '';
           aiModel = data['aiModel'] as String? ?? '';
           aiIncludeReading = data['aiIncludeReading'] as bool? ?? true;
+          aiAskSpoilerFree = data['aiAskSpoilerFree'] as bool? ?? true;
           // v10：本地小模型（离线 AI）
           aiUseLocalModel = data['aiUseLocalModel'] as bool? ?? false;
           aiLocalModelId = data['aiLocalModelId'] as String? ?? '';
@@ -1459,6 +1464,13 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
     notifyListeners();
   }
 
+  void setAiAskSpoilerFree(bool value) {
+    if (aiAskSpoilerFree == value) return;
+    aiAskSpoilerFree = value;
+    _saveSoon();
+    notifyListeners();
+  }
+
   /// 切换「内置本地模型 / 在线接口」。
   void setAiUseLocalModel(bool value) {
     aiUseLocalModel = value;
@@ -1598,6 +1610,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'aiBaseUrl': aiBaseUrl,
         'aiModel': aiModel,
         'aiIncludeReading': aiIncludeReading,
+        'aiAskSpoilerFree': aiAskSpoilerFree,
         'aiUseLocalModel': aiUseLocalModel,
         'aiLocalModelId': aiLocalModelId,
         'aiCustomModelPath': aiCustomModelPath,

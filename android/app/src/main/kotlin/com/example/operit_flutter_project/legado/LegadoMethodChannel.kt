@@ -18,23 +18,38 @@ import java.util.concurrent.atomic.AtomicInteger
 object LegadoMethodChannel {
     private const val CHANNEL = "sakuraread/legado_engine"
     private val threadCounter = AtomicInteger(1)
+
+    // Allow up to 128 concurrent I/O-bound workers for book-source search while
+    // reclaiming idle core threads after 30s so memory stays low at rest.
+    // Note: Java ThreadPoolExecutor only scales past corePoolSize once the queue
+    // fills, so we set corePoolSize == maximumPoolSize with allowCoreThreadTimeOut(true).
     private val executor = ThreadPoolExecutor(
-        4,
-        12,
+        128,
+        128,
         30L,
         TimeUnit.SECONDS,
-        LinkedBlockingQueue(256),
+        LinkedBlockingQueue(2048),
         ThreadFactory { runnable ->
             Thread(runnable, "legado-worker-${threadCounter.getAndIncrement()}").apply {
                 isDaemon = true
             }
         }
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun register(context: Context, messenger: BinaryMessenger) {
         LegadoRuntimeStore.init(context)
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
+            if (call.method == "cancelGroup") {
+                val group = call.argument<String>("cancelGroup") ?: ""
+                if (group.isNotEmpty()) {
+                    LegadoHttpClient.cancelGroup(group)
+                }
+                result.success(true)
+                return@setMethodCallHandler
+            }
             try {
                 executor.execute {
                     try {
@@ -44,7 +59,15 @@ object LegadoMethodChannel {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
                             val key = call.argument<String>("key") ?: ""
                             val page = call.argument<Int>("page") ?: 1
-                            LegadoWebBook.search(sourceJson, key, page)
+                            val timeoutMs = call.argument<Int>("timeoutMs") ?: 12000
+                            val cancelGroup = call.argument<String>("cancelGroup") ?: ""
+                            LegadoWebBook.search(
+                                sourceJson,
+                                key,
+                                page,
+                                timeoutMs = timeoutMs,
+                                cancelGroup = cancelGroup
+                            )
                         }
                         "evalExploreUrl" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
@@ -60,7 +83,17 @@ object LegadoMethodChannel {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
                             val bookUrl = call.argument<String>("bookUrl") ?: ""
                             val bookJson = call.argument<String>("bookJson")
-                            LegadoWebBook.getBookInfo(sourceJson, bookUrl, bookJson)
+                            val timeoutMs = call.argument<Int>("timeoutMs") ?: 20000
+                            val maxTocPages = call.argument<Int>("maxTocPages") ?: 30
+                            val cancelGroup = call.argument<String>("cancelGroup") ?: ""
+                            LegadoWebBook.getBookInfo(
+                                sourceJson,
+                                bookUrl,
+                                bookJson,
+                                timeoutMs = timeoutMs,
+                                maxTocPages = maxTocPages,
+                                cancelGroup = cancelGroup
+                            )
                         }
                         "getContent" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"

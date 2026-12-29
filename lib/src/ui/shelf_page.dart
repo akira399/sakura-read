@@ -190,17 +190,21 @@ class _ShelfPageState extends State<ShelfPage> {
             activeBook: activeBook,
             child: RefreshIndicator(
               onRefresh: () async {
-                final updated = await widget.store.checkAllOnlineUpdates(
+                final res = await widget.store.checkAllOnlineUpdatesDetailed(
                   widget.sourceStore,
                 );
                 if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      updated > 0 ? '已检测到 $updated 本在线书更新' : '书架在线书已是最新',
-                    ),
-                  ),
-                );
+                final msg = res.updated > 0
+                    ? '已检测到 ${res.updated} 本在线书更新'
+                    : res.timedOut
+                    ? '检查超时，已跳过响应过慢的书源'
+                    : res.failed > 0 && res.checked == 0
+                    ? '书源响应失败（${res.failed} 本），可稍后再试或换源'
+                    : res.failed > 0
+                    ? '刷新完成（${res.failed} 本书源响应失败已跳过）'
+                    : '书架在线书已是最新';
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(msg)));
               },
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),

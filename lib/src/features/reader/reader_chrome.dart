@@ -134,6 +134,7 @@ class ReaderTopBar extends StatelessWidget {
     required this.onShowXray,
     required this.onShowAnnotations,
     required this.onShowChapters,
+    this.sourceName,
     this.onSearchBook,
     this.onOpenEpubOriginal,
     this.onDownloadWholeBook,
@@ -151,6 +152,7 @@ class ReaderTopBar extends StatelessWidget {
   final OfflineDownloadProgress? offlineProgress;
   final String? currentChapterUrl;
   final int annotationCount;
+  final String? sourceName;
   final VoidCallback onBack;
   final VoidCallback onShowXray;
   final VoidCallback onShowAnnotations;
@@ -171,12 +173,20 @@ class ReaderTopBar extends StatelessWidget {
     final palette = ReaderChromePalette.from(bg, Theme.of(context).colorScheme);
     final b = book;
     final isOnline = b?.format == BookFormat.online;
+    final trimmedSource = sourceName?.trim() ?? '';
+    final chapterTitle =
+        (b != null && chapterIndex >= 0 && chapterIndex < b.chapters.length)
+        ? b.chapters[chapterIndex].title.trim()
+        : '';
+    final chapterSubtitle = chapterTitle.isNotEmpty
+        ? chapterTitle
+        : (b != null ? '第 ${chapterIndex + 1}/${b.chapterCount} 章' : '');
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
       left: 0,
       right: 0,
-      top: visible ? 0 : -150,
+      top: visible ? 0 : -180,
       child: IgnorePointer(
         ignoring: !visible,
         child: ReaderChromeSurface(
@@ -191,148 +201,208 @@ class ReaderTopBar extends StatelessWidget {
             bottom: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  IconButton(
-                    onPressed: onBack,
-                    constraints: _actionConstraints,
-                    padding: _actionPadding,
-                    icon: Icon(
-                      Icons.arrow_back_rounded,
-                      color: palette.foreground,
-                    ),
-                    tooltip: '返回',
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          b?.title ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: palette.foreground,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 15,
-                            letterSpacing: 0.1,
-                          ),
+                  Row(
+                    children: [
+                      IconButton(
+                        onPressed: onBack,
+                        constraints: _actionConstraints,
+                        padding: _actionPadding,
+                        icon: Icon(
+                          Icons.arrow_back_rounded,
+                          color: palette.foreground,
                         ),
-                        if (b != null) ...[
-                          const SizedBox(height: 1),
-                          if (offlineProgress != null)
-                            Row(
-                              children: [
-                                SizedBox(
-                                  width: 46,
-                                  height: 5,
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(3),
-                                    child: LinearProgressIndicator(
-                                      value: offlineProgress!.fraction,
-                                      minHeight: 5,
-                                      color: palette.accent,
-                                      backgroundColor: palette.sliderInactive,
-                                    ),
+                        tooltip: '返回',
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              b?.title ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.foreground,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15,
+                                letterSpacing: 0.1,
+                              ),
+                            ),
+                            if (b != null &&
+                                (!isOnline || trimmedSource.isEmpty)) ...[
+                              const SizedBox(height: 1),
+                              if (offlineProgress != null)
+                                _buildOfflineProgressRow(palette)
+                              else
+                                Text(
+                                  '第 ${chapterIndex + 1}/${b.chapterCount} 章',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: palette.secondary,
+                                    fontSize: 11,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    '缓存 ${offlineProgress!.done}/${offlineProgress!.total}',
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (isOnline && onDownloadWholeBook != null)
+                        IconButton(
+                          onPressed: onDownloadWholeBook,
+                          constraints: _actionConstraints,
+                          padding: _actionPadding,
+                          icon: Icon(
+                            offlineProgress != null
+                                ? Icons.cloud_sync_rounded
+                                : Icons.cloud_download_outlined,
+                            color: palette.foreground,
+                          ),
+                          tooltip: '离线缓存',
+                        ),
+                      if (isOnline && onShowSourceSwitch != null)
+                        IconButton(
+                          onPressed: onShowSourceSwitch,
+                          constraints: _actionConstraints,
+                          padding: _actionPadding,
+                          icon: Icon(
+                            Icons.swap_horiz_rounded,
+                            color: palette.foreground,
+                          ),
+                          tooltip: '换源',
+                        ),
+                      if (!isOnline && onSearchBook != null)
+                        IconButton(
+                          onPressed: onSearchBook,
+                          constraints: _actionConstraints,
+                          padding: _actionPadding,
+                          icon: Icon(
+                            Icons.search_rounded,
+                            color: palette.foreground,
+                          ),
+                          tooltip: '书内搜索',
+                        ),
+                      if (b?.format == BookFormat.epub &&
+                          onOpenEpubOriginal != null)
+                        IconButton(
+                          tooltip: '原书排版（插图与注释）',
+                          constraints: _actionConstraints,
+                          padding: _actionPadding,
+                          icon: Icon(
+                            Icons.auto_stories_outlined,
+                            color: palette.foreground,
+                          ),
+                          onPressed: onOpenEpubOriginal,
+                        ),
+                      if (onAskBook != null)
+                        IconButton(
+                          onPressed: onAskBook,
+                          constraints: _actionConstraints,
+                          padding: _actionPadding,
+                          icon: Icon(
+                            Icons.auto_awesome_outlined,
+                            color: palette.foreground,
+                          ),
+                          tooltip: 'AI 问书',
+                        ),
+                      if (onShowMore != null)
+                        IconButton(
+                          onPressed: onShowMore,
+                          constraints: _actionConstraints,
+                          padding: _actionPadding,
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            color: palette.foreground,
+                          ),
+                          tooltip: '更多阅读操作',
+                        ),
+                    ],
+                  ),
+                  if (b != null && isOnline && trimmedSource.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 2, 10, 0),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: offlineProgress != null
+                                ? _buildOfflineProgressRow(palette)
+                                : Text(
+                                    chapterSubtitle,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: palette.secondary,
-                                      fontSize: 11,
+                                      fontSize: 11.5,
                                     ),
                                   ),
+                          ),
+                          const SizedBox(width: 10),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 175),
+                            child: Tooltip(
+                              message: '在浏览器打开本章原网页',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: onOpenChapterSource,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: palette.accent.withValues(
+                                      alpha: 0.12,
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: palette.accent.withValues(
+                                        alpha: 0.25,
+                                      ),
+                                      width: 0.6,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          trimmedSource,
+                                          key: const ValueKey(
+                                            'reader-top-source-name',
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: palette.foreground
+                                                .withValues(alpha: 0.88),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                      if (onOpenChapterSource != null) ...[
+                                        const SizedBox(width: 3),
+                                        Icon(
+                                          Icons.open_in_new_rounded,
+                                          size: 11,
+                                          color: palette.foreground.withValues(
+                                            alpha: 0.72,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                 ),
-                              ],
-                            )
-                          else
-                            Text(
-                              '第 ${chapterIndex + 1}/${b.chapterCount} 章',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: palette.secondary,
-                                fontSize: 11,
                               ),
                             ),
+                          ),
                         ],
-                      ],
-                    ),
-                  ),
-                  if (isOnline && onDownloadWholeBook != null)
-                    IconButton(
-                      onPressed: onDownloadWholeBook,
-                      constraints: _actionConstraints,
-                      padding: _actionPadding,
-                      icon: Icon(
-                        offlineProgress != null
-                            ? Icons.cloud_sync_rounded
-                            : Icons.cloud_download_outlined,
-                        color: palette.foreground,
                       ),
-                      tooltip: '离线缓存',
-                    ),
-                  if (isOnline && onShowSourceSwitch != null)
-                    IconButton(
-                      onPressed: onShowSourceSwitch,
-                      constraints: _actionConstraints,
-                      padding: _actionPadding,
-                      icon: Icon(
-                        Icons.swap_horiz_rounded,
-                        color: palette.foreground,
-                      ),
-                      tooltip: '换源',
-                    ),
-                  if (!isOnline && onSearchBook != null)
-                    IconButton(
-                      onPressed: onSearchBook,
-                      constraints: _actionConstraints,
-                      padding: _actionPadding,
-                      icon: Icon(
-                        Icons.search_rounded,
-                        color: palette.foreground,
-                      ),
-                      tooltip: '书内搜索',
-                    ),
-                  if (b?.format == BookFormat.epub &&
-                      onOpenEpubOriginal != null)
-                    IconButton(
-                      tooltip: '原书排版（插图与注释）',
-                      constraints: _actionConstraints,
-                      padding: _actionPadding,
-                      icon: Icon(
-                        Icons.auto_stories_outlined,
-                        color: palette.foreground,
-                      ),
-                      onPressed: onOpenEpubOriginal,
-                    ),
-                  if (onAskBook != null)
-                    IconButton(
-                      onPressed: onAskBook,
-                      constraints: _actionConstraints,
-                      padding: _actionPadding,
-                      icon: Icon(
-                        Icons.auto_awesome_outlined,
-                        color: palette.foreground,
-                      ),
-                      tooltip: 'AI 问书',
-                    ),
-                  if (onShowMore != null)
-                    IconButton(
-                      onPressed: onShowMore,
-                      constraints: _actionConstraints,
-                      padding: _actionPadding,
-                      icon: Icon(
-                        Icons.more_vert_rounded,
-                        color: palette.foreground,
-                      ),
-                      tooltip: '更多阅读操作',
                     ),
                 ],
               ),
@@ -340,6 +410,35 @@ class ReaderTopBar extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildOfflineProgressRow(ReaderChromePalette palette) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 46,
+          height: 5,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: offlineProgress!.fraction,
+              minHeight: 5,
+              color: palette.accent,
+              backgroundColor: palette.sliderInactive,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            '缓存 ${offlineProgress!.done}/${offlineProgress!.total}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: palette.secondary, fontSize: 11),
+          ),
+        ),
+      ],
     );
   }
 }

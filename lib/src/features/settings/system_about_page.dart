@@ -10,6 +10,7 @@ import '../../data/prefs.dart';
 import '../../platform/display_service.dart';
 import '../../platform/update_service.dart';
 import '../../platform/url_launcher.dart';
+import '../../ui/cache_manage_page.dart';
 import '../../ui/update_dialog.dart';
 import '../../util/format.dart';
 import 'about_page.dart';
@@ -112,7 +113,9 @@ class _SystemAboutPageState extends State<SystemAboutPage> {
                           style: TextStyle(fontSize: 14),
                         ),
                         subtitle: Text(
-                          '同时搜索 ${widget.prefs.searchConcurrency} 个书源',
+                          widget.prefs.searchConcurrency > 128
+                              ? '同时搜索 ${widget.prefs.searchConcurrency} 个书源（引擎实际并发上限 128）'
+                              : '同时搜索 ${widget.prefs.searchConcurrency} 个书源',
                           style: TextStyle(
                             fontSize: 12,
                             color: sakura.inkSecondary,
@@ -125,11 +128,11 @@ class _SystemAboutPageState extends State<SystemAboutPage> {
                       ),
                       Slider(
                         value: widget.prefs.searchConcurrency
-                            .clamp(1, 32)
+                            .clamp(1, 64)
                             .toDouble(),
                         min: 1,
-                        max: 32,
-                        divisions: 31,
+                        max: 64,
+                        divisions: 63,
                         label: '${widget.prefs.searchConcurrency} 个',
                         onChanged: (v) =>
                             widget.prefs.setSearchConcurrency(v.round()),
@@ -144,18 +147,27 @@ class _SystemAboutPageState extends State<SystemAboutPage> {
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text(
-                          '章节与 EPUB 缓存',
+                          '缓存管理与存储清理',
                           style: TextStyle(fontSize: 14),
                         ),
                         subtitle: Text(
                           _cacheBytes == null
                               ? '计算中…'
-                              : formatBytes(_cacheBytes!),
+                              : '${formatBytes(_cacheBytes!)} · 点击查看每本书与逐章缓存',
                           style: TextStyle(
                             fontSize: 12,
                             color: sakura.inkSecondary,
                           ),
                         ),
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  CacheManagePage(store: widget.store),
+                            ),
+                          );
+                          await _loadCacheSize();
+                        },
                         trailing: OutlinedButton(
                           onPressed: () async {
                             final messenger = ScaffoldMessenger.of(context);
@@ -378,7 +390,7 @@ class _SystemAboutPageState extends State<SystemAboutPage> {
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(
             labelText: '同时搜索的书源个数',
-            helperText: '1 ~ 999',
+            helperText: '1 ~ 999（实际并发上限 128）',
           ),
         ),
         actions: [

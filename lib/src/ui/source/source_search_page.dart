@@ -339,12 +339,66 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
           builder: (ctx, update) => Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('并发书源数：${widget.prefs.searchConcurrency}'),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.prefs.searchConcurrency >
+                              OnlineRepo.maxEffectiveConcurrency
+                          ? '并发书源数：${widget.prefs.searchConcurrency}（实际最高 ${OnlineRepo.maxEffectiveConcurrency}）'
+                          : '并发书源数：${widget.prefs.searchConcurrency}',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final ctrl = TextEditingController(
+                        text: '${widget.prefs.searchConcurrency}',
+                      );
+                      final v = await showDialog<int>(
+                        context: ctx,
+                        builder: (dCtx) => AlertDialog(
+                          title: const Text('自定义并发数'),
+                          content: TextField(
+                            controller: ctrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '同时搜索的书源个数',
+                              helperText: '1 ~ 999（实际并发上限 128）',
+                            ),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(dCtx),
+                              child: const Text('取消'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.pop(
+                                dCtx,
+                                int.tryParse(ctrl.text.trim()),
+                              ),
+                              child: const Text('确定'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (v != null) {
+                        update(
+                          () => widget.prefs.setSearchOptions(
+                            v.clamp(1, 999),
+                            widget.prefs.searchTimeout,
+                          ),
+                        );
+                      }
+                    },
+                    child: const Text('自定义'),
+                  ),
+                ],
+              ),
               Slider(
-                value: widget.prefs.searchConcurrency.toDouble(),
+                value: widget.prefs.searchConcurrency.clamp(1, 64).toDouble(),
                 min: 1,
-                max: 32,
-                divisions: 31,
+                max: 64,
+                divisions: 63,
                 onChanged: (v) => update(
                   () => widget.prefs.setSearchOptions(
                     v.round(),
@@ -354,7 +408,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
               ),
               Text('单源限时：${widget.prefs.searchTimeout} 秒'),
               Slider(
-                value: widget.prefs.searchTimeout.toDouble(),
+                value: widget.prefs.searchTimeout.clamp(5, 30).toDouble(),
                 min: 5,
                 max: 30,
                 divisions: 5,

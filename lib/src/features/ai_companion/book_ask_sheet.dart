@@ -115,6 +115,9 @@ class _BookAskSheetState extends State<BookAskSheet> {
   String _pendingQuote = '';
   bool _forceWholeBook = false;
   bool _forceWebSearch = false;
+  late bool _spoilerFree;
+  int? _onlineCachedCount;
+  final Map<String, String> _retrievalNotes = <String, String>{};
 
   AiCancelToken? _cancelToken;
   bool _streaming = false;
@@ -142,7 +145,21 @@ class _BookAskSheetState extends State<BookAskSheet> {
     _ownsService = widget.aiService == null;
     _service = widget.aiService ?? AiService();
     _pendingQuote = widget.initialQuote.trim();
+    _spoilerFree = widget.prefs.aiAskSpoilerFree;
     unawaited(_loadSessions());
+    if (widget.book.format == BookFormat.online) {
+      unawaited(
+        widget.store.cachedChapterCount(widget.book.id).then((n) {
+          if (mounted) setState(() => _onlineCachedCount = n);
+        }),
+      );
+    }
+  }
+
+  void _setSpoilerFree(bool v) {
+    if (_spoilerFree == v) return;
+    setState(() => _spoilerFree = v);
+    widget.prefs.setAiAskSpoilerFree(v);
   }
 
   @override
@@ -347,12 +364,18 @@ class _BookAskSheetState extends State<BookAskSheet> {
       case 'who':
         setState(() => _forceWholeBook = true);
         final prompt = q.isNotEmpty
-            ? '「$q」是谁？请基于已读前文梳理其身份、首次出场、与主角的关系及最近动态，标注章节号。'
-            : '请梳理本章出场的主要人物：各自的身份、首次出场、与主角的关系，标注章节号。';
+            ? (_spoilerFree
+                  ? '「$q」是谁？请基于已读前文梳理其身份、首次出场、与主角的关系及最近动态，标注章节号。'
+                  : '「$q」是谁？请结合全书梳理其身份背景、首次出场、与主角的关系及关键发展，标注章节号。')
+            : (_spoilerFree
+                  ? '请梳理本章出场的主要人物：各自的身份、首次出场、与主角的关系，标注章节号。'
+                  : '请梳理本章出场的主要人物：各自的身份背景、与主角的关系及后续核心作用，标注章节号。');
         await _sendQuestion(prompt, forceWholeBook: true);
       case 'recap':
         await _sendQuestion(
-          '请基于已读内容生成防剧透「前情提要」：当前主线进展、重要角色动态以及尚未解开的伏笔。',
+          _spoilerFree
+              ? '请基于已读内容生成防剧透「前情提要」：当前主线进展、重要角色动态以及尚未解开的伏笔。'
+              : '请梳理截至目前的前情提要与核心主线脉络：当前进展、重要角色动态与关键伏笔。',
           forceWholeBook: true,
           isRecap: true,
         );
@@ -371,7 +394,9 @@ class _BookAskSheetState extends State<BookAskSheet> {
             offset: _input.text.length,
           );
           _focusNode.requestFocus();
-          _snack('输入想回溯的情节关键词即可在已读前文中检索');
+          _snack(
+            _spoilerFree ? '输入想回溯的情节关键词即可在已读前文中检索' : '输入关键词即可在全书已缓存/本地章节中检索',
+          );
         } else {
           await _sendQuestion(_input.text.trim(), forceWholeBook: true);
         }
@@ -463,16 +488,40 @@ class _BookAskSheetState extends State<BookAskSheet> {
         quote: quoteToUse,
         useWholeBook: access.wholeBook,
         isRecap: isRecap,
+        spoilerFree: _spoilerFree,
       );
       final webQuery = quoteToUse.isNotEmpty && quoteToUse.length <= 24
           ? quoteToUse
           : questionText;
       final webFuture = access.web
-          ? BookAskWebSearch.search(webQuery, client: widget.webSearchClient)
+          ? BookAskWebSearch.search(
+              webQuery,
+              bookTitle: widget.book.title,
+              client: widget.webSearchClient,
+            )
           : Future<List<BookAskWebResult>>.value(const []);
       evidence = await evidenceFuture;
       webResults = await webFuture;
       if (!mounted || token.isCancelled) return;
+      final noteParts = <String>[];
+      if (evidence.usedWholeBook) {
+        if (widget.book.format == BookFormat.online &&
+            evidence.scannedChapters < evidence.totalSearchScope) {
+          noteParts.add(
+            '本地扫描已缓存 ${evidence.scannedChapters}/${evidence.totalSearchScope} 章（未缓存章跳过）',
+          );
+        } else {
+          noteParts.add('本地检索 ${evidence.scannedChapters} 章');
+        }
+      }
+      if (access.web) {
+        noteParts.add(
+          webResults.isNotEmpty ? '联网参考 ${webResults.length} 条' : '联网未命中相关网页',
+        );
+      }
+      if (noteParts.isNotEmpty) {
+        _retrievalNotes[assistantMsg.id] = noteParts.join(' · ');
+      }
       setState(() => _retrieving = false);
 
       final messages = BookAskEngine.buildMessages(
@@ -483,6 +532,7 @@ class _BookAskSheetState extends State<BookAskSheet> {
         question: questionText,
         quote: quoteToUse,
         webResults: webResults,
+        spoilerFree: _spoilerFree,
       );
 
       if (widget.prefs.aiUseLocalModel) {
@@ -676,12 +726,18 @@ class _BookAskSheetState extends State<BookAskSheet> {
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  '≤ 第 $_boundChapterNum 章 · 防剧透',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.primary,
+                GestureDetector(
+                  onTap: () => _setSpoilerFree(!_spoilerFree),
+                  child: Text(
+                    _spoilerFree
+                        ? '≤ 第 $_boundChapterNum 章 · 防剧透'
+                        : '第 $_boundChapterNum 章 · 允许剧透',
+                    key: const ValueKey('book-ask-spoiler-subtitle'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _spoilerFree ? scheme.primary : scheme.tertiary,
+                    ),
                   ),
                 ),
               ],
@@ -917,7 +973,7 @@ class _BookAskSheetState extends State<BookAskSheet> {
               if (msg.usedWholeBook) ...[
                 const SizedBox(height: 4),
                 Text(
-                  '已启用防剧透前文检索',
+                  _spoilerFree ? '已启用防剧透前文检索' : '已启用全书检索',
                   style: TextStyle(
                     fontSize: 10.5,
                     color: scheme.primary,
@@ -962,7 +1018,9 @@ class _BookAskSheetState extends State<BookAskSheet> {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    _retrieving ? '正在检索已读前文…' : '正在翻书思考…',
+                    _retrieving
+                        ? (_spoilerFree ? '正在检索已读前文…' : '正在检索全书内容…')
+                        : '正在翻书思考…',
                     style: TextStyle(
                       fontSize: 12.5,
                       color: scheme.onSurfaceVariant,
@@ -981,6 +1039,13 @@ class _BookAskSheetState extends State<BookAskSheet> {
                       : scheme.onSurface,
                 ),
               ),
+            if (!msg.streaming && _retrievalNotes[msg.id] != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _retrievalNotes[msg.id]!,
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+              ),
+            ],
             if (!msg.streaming && msg.citations.isNotEmpty) ...[
               const SizedBox(height: 10),
               Wrap(
@@ -1117,54 +1182,81 @@ class _BookAskSheetState extends State<BookAskSheet> {
                   ],
                 ),
               ),
-            Row(
-              children: [
-                FilterChip(
-                  visualDensity: VisualDensity.compact,
-                  selected: _forceWholeBook,
-                  label: const Text('查全书', style: TextStyle(fontSize: 11.5)),
-                  avatar: Icon(
-                    Icons.manage_search_rounded,
-                    size: 15,
-                    color: _forceWholeBook
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilterChip(
+                    key: const ValueKey('book-ask-spoiler-toggle'),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selected: _spoilerFree,
+                    label: const Text('防剧透', style: TextStyle(fontSize: 11.5)),
+                    avatar: Icon(
+                      _spoilerFree
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 14,
+                      color: _spoilerFree
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    showCheckmark: false,
+                    onSelected: _setSpoilerFree,
                   ),
-                  showCheckmark: false,
-                  onSelected: (v) => setState(() => _forceWholeBook = v),
-                ),
-                const SizedBox(width: 6),
-                FilterChip(
-                  visualDensity: VisualDensity.compact,
-                  selected: _forceWebSearch,
-                  label: const Text('联网', style: TextStyle(fontSize: 11.5)),
-                  avatar: Icon(
-                    Icons.public_rounded,
-                    size: 14,
-                    color: _forceWebSearch
-                        ? scheme.primary
-                        : scheme.onSurfaceVariant,
+                  const SizedBox(width: 6),
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selected: _forceWholeBook,
+                    label: const Text('查全书', style: TextStyle(fontSize: 11.5)),
+                    avatar: Icon(
+                      Icons.manage_search_rounded,
+                      size: 15,
+                      color: _forceWholeBook
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    showCheckmark: false,
+                    onSelected: (v) => setState(() => _forceWholeBook = v),
                   ),
-                  showCheckmark: false,
-                  onSelected: (v) => setState(() => _forceWebSearch = v),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
+                  const SizedBox(width: 6),
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selected: _forceWebSearch,
+                    label: const Text('联网', style: TextStyle(fontSize: 11.5)),
+                    avatar: Icon(
+                      Icons.public_rounded,
+                      size: 14,
+                      color: _forceWebSearch
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    showCheckmark: false,
+                    onSelected: (v) => setState(() => _forceWebSearch = v),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
                     _forceWebSearch
-                        ? '可补充书外背景（自动防剧透）'
+                        ? (_spoilerFree ? '必应/百科联网（自动防剧透）' : '必应/百科联网（允许剧透）')
                         : (_forceWholeBook
-                              ? '将在已读前文（1–$_boundChapterNum 章）检索依据'
-                              : '可输 /全书 或 /联网'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                              ? (widget.book.format == BookFormat.online &&
+                                        _onlineCachedCount != null &&
+                                        _onlineCachedCount! <
+                                            widget.book.chapterCount
+                                    ? '在线书仅已缓存 $_onlineCachedCount/${widget.book.chapterCount} 章可本地检索'
+                                    : (_spoilerFree
+                                          ? '将在已读前文（1–$_boundChapterNum 章）检索'
+                                          : '将检索全书全部章节'))
+                              : (_spoilerFree ? '已开启防剧透' : '已关闭防剧透')),
                     style: TextStyle(
                       fontSize: 11,
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             const SizedBox(height: 6),
             Row(
@@ -1181,7 +1273,9 @@ class _BookAskSheetState extends State<BookAskSheet> {
                       if (!_streaming) unawaited(_sendQuestion(v));
                     },
                     decoration: InputDecoration(
-                      hintText: '问问这本书，输入 /全书 可检索已读前文…',
+                      hintText: _spoilerFree
+                          ? '问问这本书，输入 /全书 可检索已读前文…'
+                          : '问问这本书，输入 /全书 可检索全书内容…',
                       hintStyle: TextStyle(
                         fontSize: 13,
                         color: scheme.onSurfaceVariant,

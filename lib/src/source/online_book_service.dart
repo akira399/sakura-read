@@ -9,6 +9,7 @@
 //       由站点服务端 301 到真正的阅读页。
 //
 // 本文件不依赖 UI；WebView 引擎仅在「取正文」时被调用。
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:html/parser.dart' as html_parser;
@@ -72,14 +73,21 @@ class OnlineBookService {
     BookSource source,
     String bookUrl, {
     SearchBook? seed,
+    Duration? timeout,
+    int maxTocPages = 30,
+    String cancelGroup = '',
   }) async {
+    final effectiveTimeout = timeout ?? _httpTimeout;
     if (LegadoNativeEngine.isAvailable) {
       try {
         final native = await LegadoNativeEngine.getBookInfo(
           source,
           bookUrl,
           seed: seed,
-        );
+          timeoutMs: effectiveTimeout.inMilliseconds,
+          maxTocPages: maxTocPages,
+          cancelGroup: cancelGroup,
+        ).timeout(effectiveTimeout + const Duration(seconds: 1));
         if (native != null) {
           if (native.chapters.isNotEmpty ||
               (native.name?.isNotEmpty ?? false)) {
@@ -91,12 +99,27 @@ class OnlineBookService {
         }
       } on SourceHttpException {
         rethrow;
-      } catch (_) {
+      } on TimeoutException {
+        // 原生引擎已超时，直接抛出，避免再走一次 20s Dart 兜底把等待翻倍
+        rethrow;
+      } catch (e) {
+        final msg = '$e'.toLowerCase();
+        if (msg.contains('timeout') ||
+            msg.contains('timed out') ||
+            msg.contains('cancelled') ||
+            msg.contains('canceled')) {
+          rethrow;
+        }
         // Fallback to Dart engine below if native call fails unexpectedly
       }
     }
-    var html = await _getHtml(source, bookUrl);
-    final httpCb = _client.asJsAsyncHttpCallback(timeout: _httpTimeout);
+    var html = await _getHtml(
+      source,
+      bookUrl,
+      timeout: effectiveTimeout,
+      retries: timeout != null ? 0 : 1,
+    );
+    final httpCb = _client.asJsAsyncHttpCallback(timeout: effectiveTimeout);
     var engine = AnalyzeRule(
       html,
       baseUrl: bookUrl,
@@ -138,7 +161,12 @@ class OnlineBookService {
       if (tocUrlRule != null) {
         final tocUrl = resolveUrl(tocUrlRule, bookUrl);
         if (tocUrl.isNotEmpty && tocUrl != bookUrl) {
-          final tocHtml = await _getHtml(source, tocUrl);
+          final tocHtml = await _getHtml(
+            source,
+            tocUrl,
+            timeout: effectiveTimeout,
+            retries: timeout != null ? 0 : 1,
+          );
           final tocEngine = AnalyzeRule(
             tocHtml,
             baseUrl: tocUrl,
@@ -778,15 +806,20 @@ class OnlineBookService {
 
   // ---------- 内部工具 ----------
 
-  Future<String> _getHtml(BookSource source, String url) async {
+  Future<String> _getHtml(
+    BookSource source,
+    String url, {
+    Duration? timeout,
+    int retries = 1,
+  }) async {
     final headers = headerMap(source);
     // 不少站点对「没有来路的请求」直接 403；补上站内 Referer
     headers.putIfAbsent('Referer', () => source.bookSourceUrl);
     final resp = await _client.get(
       url,
       headers: headers,
-      timeout: _httpTimeout,
-      retries: 1,
+      timeout: timeout ?? _httpTimeout,
+      retries: retries,
     );
     if (!resp.ok) {
       throw SourceHttpException('HTTP ${resp.statusCode}');

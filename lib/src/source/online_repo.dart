@@ -166,6 +166,11 @@ class OnlineRepo {
   /// 默认并发数（由「设置 → 书源 → 搜索并发」实时改写）。
   static int defaultConcurrency = 8;
 
+  /// 单次并发搜索允许的最大实际并发协程/线程数上限（防止用户输入 999 造成 OOM）。
+  static const int maxEffectiveConcurrency = 128;
+
+  static int _groupSeq = 0;
+
   OnlineRepo({
     required this.store,
     SourceHttpClient? client,
@@ -175,12 +180,17 @@ class OnlineRepo {
        _client = client ?? SourceHttpClient();
 
   bool _cancelled = false;
+  String _activeCancelGroup = '';
+
   void cancel() {
     _cancelled = true;
+    if (_activeCancelGroup.isNotEmpty) {
+      unawaited(LegadoNativeEngine.cancelGroup(_activeCancelGroup));
+    }
   }
 
   void dispose() {
-    _cancelled = true;
+    cancel();
     _client.close();
   }
 
@@ -209,33 +219,50 @@ class OnlineRepo {
     void Function(SourceSearchResult r)? onSourceDone,
   }) async {
     _cancelled = false;
+    final cancelGroup = 'search_${++_groupSeq}';
+    _activeCancelGroup = cancelGroup;
     final sources = sourcesOverride ?? store.enabled;
     final results = <SourceSearchResult>[];
     if (sources.isEmpty) return results;
 
     var next = 0;
+    var doneCount = 0;
     final total = sources.length;
     Future<void> worker() async {
       while (true) {
         if (_cancelled) return;
         final i = next++;
         if (i >= total) return;
-        final r = await searchOne(sources[i], key, page: page).timeout(
-          perSourceTimeout,
-          onTimeout: () =>
-              SourceSearchResult(source: sources[i], error: '该源超时，可单独重试'),
-        );
+        final r =
+            await searchOne(
+              sources[i],
+              key,
+              page: page,
+              cancelGroup: cancelGroup,
+            ).timeout(
+              perSourceTimeout,
+              onTimeout: () =>
+                  SourceSearchResult(source: sources[i], error: '该源超时，可单独重试'),
+            );
         if (_cancelled) return;
         results.add(r);
         onSourceDone?.call(r);
-        // 让出 4ms 给 UI 帧调度，避免 200+ 书源并发回传时微任务饿死渲染线程
-        await Future<void>.delayed(const Duration(milliseconds: 4));
+        doneCount++;
+        // 每 12 条让出一次事件循环给 UI 渲染，既不拖慢高并发也不饿死主线程
+        if (doneCount % 12 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
       }
     }
 
-    final maxConc = total > 80 ? 10 : total;
+    final maxConc = total < maxEffectiveConcurrency
+        ? total
+        : maxEffectiveConcurrency;
     final n = concurrency.clamp(1, maxConc);
     await Future.wait(List.generate(n, (_) => worker()));
+    if (_activeCancelGroup == cancelGroup) {
+      _activeCancelGroup = '';
+    }
 
     final order = <String, int>{
       for (var i = 0; i < sources.length; i++) sources[i].bookSourceUrl: i,
@@ -253,6 +280,7 @@ class OnlineRepo {
     BookSource source,
     String key, {
     int page = 1,
+    String cancelGroup = '',
   }) async {
     final started = DateTime.now();
     int elapsed() => DateTime.now().difference(started).inMilliseconds;
@@ -263,6 +291,8 @@ class OnlineRepo {
           source,
           key,
           page: page,
+          timeoutMs: perSourceTimeout.inMilliseconds,
+          cancelGroup: cancelGroup,
         );
         if (nativeBooks != null) {
           return SourceSearchResult(

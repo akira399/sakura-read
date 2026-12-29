@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 
 import '../data/book_store.dart';
 import '../data/models.dart';
+import '../data/offline_download_manager.dart';
 import '../data/offline_downloader.dart';
 import '../data/prefs.dart';
 import '../source/source_store.dart';
 import '../theme/app_theme.dart';
+import 'cache_manage_page.dart';
 import 'reader/reader_page.dart';
 import 'folder_picker_page.dart';
 import 'source/online_cover_picker_sheet.dart';
@@ -36,8 +38,7 @@ class BookDetailPage extends StatefulWidget {
 }
 
 class _BookDetailPageState extends State<BookDetailPage> {
-  /// 离线下载器（一次一个任务）。
-  final OfflineDownloader _downloader = OfflineDownloader();
+  OfflineDownloadManager get _mgr => OfflineDownloadManager.instance;
 
   /// 当前下载进度（null = 没在下载）。
   OfflineDownloadProgress? _progress;
@@ -49,13 +50,30 @@ class _BookDetailPageState extends State<BookDetailPage> {
 
   Book? get _book => store.byId(widget.bookId);
 
+  void _onDownloadChanged() {
+    if (!mounted) return;
+    final st = _mgr.peekState(widget.bookId);
+    setState(() {
+      _progress = st?.toOfflineProgress();
+      if (st != null) _cachedCount = st.cachedCount;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _mgr.addListener(_onDownloadChanged);
+    _progress = _mgr.peekState(widget.bookId)?.toOfflineProgress();
     _refreshCachedCount();
     store.ensureChaptersLoaded(widget.bookId).then((_) {
       if (mounted) setState(() {});
     });
+  }
+
+  @override
+  void dispose() {
+    _mgr.removeListener(_onDownloadChanged);
+    super.dispose();
   }
 
   Future<void> _refreshCachedCount() async {
@@ -63,44 +81,22 @@ class _BookDetailPageState extends State<BookDetailPage> {
     if (mounted) setState(() => _cachedCount = n);
   }
 
-  /// 缓存整本（在线书）：逐章抓取并落盘，可随时取消。
+  /// 缓存整本（在线书）：逐章抓取并落盘，可随时暂停并在缓存管理页查看详情。
   Future<void> _downloadAll() async {
     final book = _book;
     if (book == null) return;
-    if (_downloader.running) return;
+    if (_mgr.isBookRunning(book.id)) return;
     await store.ensureChaptersLoaded(book.id);
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
 
-    // 从「已缓存的下一章」开始，避免重复抓（重跑只补缺的）
-    final cached = await store.cachedChapterCount(book.id);
-    if (!mounted) return;
-    setState(() {
-      _progress = OfflineDownloadProgress(
-        done: 0,
-        total: book.chapterCount - cached,
-        failed: 0,
-        currentChapter: cached,
-        finished: false,
-        cancelled: false,
-      );
-    });
-
-    final result = await _downloader.download(
-      book,
-      store,
-      from: 0,
-      onProgress: (p) {
-        if (mounted) setState(() => _progress = p);
-      },
-    );
+    final result = await _mgr.startBookDownload(book, store);
 
     if (!mounted) return;
-    setState(() => _progress = null);
     await _refreshCachedCount();
     if (!mounted) return;
 
-    final ok = book.chapterCount - result.failed;
+    final ok = _cachedCount ?? _mgr.stateFor(book).cachedCount;
     messenger.showSnackBar(
       SnackBar(
         content: Text(
@@ -108,7 +104,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
               ? '已暂停（已缓存 $ok 章，下次可继续）'
               : result.failed == 0
               ? '整本已缓存，断网也能读啦 🎀'
-              : '已缓存 $ok 章，${result.failed} 章失败（可重试）',
+              : '已缓存 $ok 章，${result.failed} 章失败（可在缓存管理重试）',
         ),
         duration: const Duration(seconds: 3),
       ),
@@ -327,11 +323,29 @@ class _BookDetailPageState extends State<BookDetailPage> {
 
   /// 清空本书缓存。
   Future<void> _clearCache() async {
-    await store.clearBookCache(widget.bookId);
+    final book = _book;
+    if (book != null) {
+      await _mgr.clearBookCache(book, store);
+    } else {
+      await store.clearBookCache(widget.bookId);
+    }
     await _refreshCachedCount();
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('已清除本书缓存')));
+  }
+
+  void _openCacheManage() {
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => CacheManagePage(
+              store: store,
+              initialExpandedBookId: widget.bookId,
+            ),
+          ),
+        )
+        .then((_) => _refreshCachedCount());
   }
 
   /// 目录区锚点：「查看目录」快捷入口直接滚到这里。
@@ -393,7 +407,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
                     onSwitchSource: isOnline
                         ? () => _switchSource(context, book)
                         : null,
-                    onDownload: isOnline && !_downloader.running
+                    onDownload: isOnline && !_mgr.isBookRunning(book.id)
                         ? _downloadAll
                         : null,
                   ),
@@ -409,9 +423,10 @@ class _BookDetailPageState extends State<BookDetailPage> {
                       cachedCount: _cachedCount,
                       progress: _progress,
                       onDownload: _downloadAll,
-                      onCancel: _downloader.cancel,
+                      onCancel: () => _mgr.pauseBook(book.id),
                       onClear: _clearCache,
                       onExportTxt: _exportTxt,
+                      onManageCache: _openCacheManage,
                     ),
                   ),
                 ),
@@ -882,6 +897,7 @@ class _OfflineCard extends StatelessWidget {
     required this.onCancel,
     required this.onClear,
     this.onExportTxt,
+    this.onManageCache,
   });
 
   final Book book;
@@ -896,6 +912,7 @@ class _OfflineCard extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onClear;
   final VoidCallback? onExportTxt;
+  final VoidCallback? onManageCache;
 
   @override
   Widget build(BuildContext context) {
@@ -967,7 +984,9 @@ class _OfflineCard extends StatelessWidget {
               style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 6),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
               children: [
                 OutlinedButton.icon(
                   onPressed: onDownload,
@@ -980,9 +999,17 @@ class _OfflineCard extends StatelessWidget {
                     style: const TextStyle(fontSize: 12.5),
                   ),
                 ),
+                if (onManageCache != null)
+                  OutlinedButton.icon(
+                    onPressed: onManageCache,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.inventory_2_outlined, size: 17),
+                    label: const Text('缓存管理', style: TextStyle(fontSize: 12.5)),
+                  ),
                 if (cached > 0) ...[
-                  if (onExportTxt != null) ...[
-                    const SizedBox(width: 8),
+                  if (onExportTxt != null)
                     OutlinedButton.icon(
                       onPressed: onExportTxt,
                       style: OutlinedButton.styleFrom(
@@ -994,8 +1021,6 @@ class _OfflineCard extends StatelessWidget {
                         style: TextStyle(fontSize: 12.5),
                       ),
                     ),
-                  ],
-                  const SizedBox(width: 8),
                   TextButton.icon(
                     onPressed: onClear,
                     style: TextButton.styleFrom(

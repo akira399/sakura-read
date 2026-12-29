@@ -355,7 +355,7 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
 
       final repo = _repo = OnlineRepo(
         store: widget.sourceStore,
-        concurrency: 6,
+        concurrency: OnlineRepo.defaultConcurrency,
         perSourceTimeout: const Duration(seconds: 10),
       );
       await repo.searchAll(
@@ -697,13 +697,14 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                   const SizedBox(width: 6),
                   FilterChip(
                     selected: _loadChapterCounts,
+                    showCheckmark: !_probeRunning,
                     avatar: _probeRunning
                         ? const SizedBox(
                             width: 12,
                             height: 12,
                             child: CircularProgressIndicator(strokeWidth: 1.8),
                           )
-                        : const Icon(Icons.numbers_rounded, size: 14),
+                        : null,
                     label: const Text(
                       '加载章节数',
                       style: TextStyle(fontSize: 11.5),

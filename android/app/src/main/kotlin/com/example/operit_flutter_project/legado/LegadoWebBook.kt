@@ -269,11 +269,15 @@ object LegadoWebBook {
 
     private fun execHttp(
         source: JSONObject,
-        req: ParsedUrlRequest
+        req: ParsedUrlRequest,
+        timeoutMs: Int = 0,
+        cancelGroup: String = ""
     ): LegadoHttpResponse = LegadoHttpClient.execute(
         req,
         sourceKey = source.optString("bookSourceUrl", ""),
-        concurrentRate = source.optString("concurrentRate", "")
+        concurrentRate = source.optString("concurrentRate", ""),
+        timeoutMs = timeoutMs,
+        cancelGroup = cancelGroup
     )
 
     private fun applyLoginCheckJs(
@@ -352,7 +356,16 @@ object LegadoWebBook {
     // Public WebBook API
     // =========================================================================
 
-    fun search(sourceJsonStr: String, key: String, page: Int = 1): String {
+    fun search(
+        sourceJsonStr: String,
+        key: String,
+        page: Int = 1,
+        timeoutMs: Int = 12000,
+        cancelGroup: String = ""
+    ): String {
+        if (LegadoHttpClient.isGroupCancelled(cancelGroup)) {
+            return JSONObject().put("books", JSONArray()).put("logs", JSONArray()).toString()
+        }
         val source = JSONObject(sourceJsonStr)
         val runtime = LegadoRhinoRuntime(source)
         val searchUrl = source.optString("searchUrl", "")
@@ -367,7 +380,7 @@ object LegadoWebBook {
             key = key,
             page = page
         )
-        val resp = execHttp(source, req)
+        val resp = execHttp(source, req, timeoutMs = timeoutMs, cancelGroup = cancelGroup)
         val body = applyLoginCheckJs(source, runtime, resp)
         val rule = source.optJSONObject("ruleSearch") ?: JSONObject()
         val books = parseBookList(body, resp.url, source, rule, runtime, key, page)
@@ -544,7 +557,16 @@ object LegadoWebBook {
         return out
     }
 
-    fun getBookInfo(sourceJsonStr: String, bookUrl: String, bookJsonStr: String? = null): String {
+    fun getBookInfo(
+        sourceJsonStr: String,
+        bookUrl: String,
+        bookJsonStr: String? = null,
+        timeoutMs: Int = 20000,
+        maxTocPages: Int = 30,
+        cancelGroup: String = ""
+    ): String {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs.toLong().coerceIn(3000L, 60000L)
+        fun remainingMs(): Int = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1500)
         val source = JSONObject(sourceJsonStr)
         val runtime = LegadoRhinoRuntime(source)
         val bookMap: Map<String, Any?>? = bookJsonStr
@@ -570,7 +592,7 @@ object LegadoWebBook {
             runtime = runtime,
             book = bookMap
         )
-        val resp = execHttp(source, req)
+        val resp = execHttp(source, req, timeoutMs = remainingMs(), cancelGroup = cancelGroup)
         var body: Any? = applyLoginCheckJs(source, runtime, resp)
         val rule = source.optJSONObject("ruleBookInfo") ?: JSONObject()
         val init = rule.optString("init", "")
@@ -590,7 +612,17 @@ object LegadoWebBook {
         val tocUrl = if (tocRaw.isNotBlank()) LegadoAnalyzeUrl.resolveUrl(tocRaw, resp.url) else resp.url
 
         val chapters = if (resp.statusCode in 200..399) {
-            parseChapterListFromPage(source, runtime, body, resp.url, tocUrl, bookMap)
+            parseChapterListFromPage(
+                source,
+                runtime,
+                body,
+                resp.url,
+                tocUrl,
+                bookMap,
+                deadlineMs = deadlineMs,
+                maxTocPages = maxTocPages.coerceIn(1, 30),
+                cancelGroup = cancelGroup
+            )
         } else {
             JSONArray()
         }
@@ -615,7 +647,10 @@ object LegadoWebBook {
         initialBody: Any?,
         initialUrl: String,
         tocUrl: String,
-        bookMap: Map<String, Any?>? = null
+        bookMap: Map<String, Any?>? = null,
+        deadlineMs: Long = Long.MAX_VALUE,
+        maxTocPages: Int = 30,
+        cancelGroup: String = ""
     ): JSONArray {
         val rule = source.optJSONObject("ruleToc") ?: JSONObject()
         val rawListRule = rule.optString("chapterList", "").trim()
@@ -630,8 +665,9 @@ object LegadoWebBook {
         var currentBody: Any? = initialBody
         var currentUrl = initialUrl
         if (tocUrl.isNotBlank() && tocUrl != initialUrl) {
+            val rem = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1500)
             val tocReq = LegadoAnalyzeUrl.buildRequest(tocUrl, initialUrl, source, runtime, book = bookMap)
-            val tocResp = execHttp(source, tocReq)
+            val tocResp = execHttp(source, tocReq, timeoutMs = rem, cancelGroup = cancelGroup)
             currentBody = applyLoginCheckJs(source, runtime, tocResp)
             currentUrl = tocResp.url
         }
@@ -642,7 +678,8 @@ object LegadoWebBook {
         val queue = ArrayDeque<String>()
         var pageCount = 0
 
-        while (pageCount < 30) {
+        while (pageCount < maxTocPages) {
+            if (LegadoHttpClient.isGroupCancelled(cancelGroup)) break
             visitedPages.add(currentUrl)
             pageCount++
             if (preJs.isNotBlank()) {
@@ -689,8 +726,10 @@ object LegadoWebBook {
                 }
             }
             val nextUrl = queue.pollFirst() ?: break
+            val rem = (deadlineMs - System.currentTimeMillis()).toInt()
+            if (rem < 1200) break
             val nextReq = LegadoAnalyzeUrl.buildRequest(nextUrl, currentUrl, source, runtime, book = bookMap)
-            val nextResp = execHttp(source, nextReq)
+            val nextResp = execHttp(source, nextReq, timeoutMs = rem, cancelGroup = cancelGroup)
             currentBody = applyLoginCheckJs(source, runtime, nextResp)
             currentUrl = nextResp.url
         }

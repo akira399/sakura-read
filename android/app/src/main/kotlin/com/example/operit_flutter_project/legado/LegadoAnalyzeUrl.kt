@@ -15,8 +15,11 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import com.google.gson.stream.JsonReader
+import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -91,7 +94,34 @@ object LegadoHttpClient {
 
     private val cookieCache = ConcurrentHashMap<String, String>()
     private val lastRequestAt = ConcurrentHashMap<String, Long>()
+    private val activeGroupCalls = ConcurrentHashMap<String, MutableSet<Call>>()
+    private val cancelledGroups = ConcurrentHashMap.newKeySet<String>()
     private var appContext: Context? = null
+
+    fun cancelGroup(group: String) {
+        if (group.isEmpty()) return
+        cancelledGroups.add(group)
+        val calls = activeGroupCalls.remove(group)
+        if (calls != null) {
+            synchronized(calls) {
+                for (call in calls) {
+                    try {
+                        call.cancel()
+                    } catch (_: Throwable) {
+                    }
+                }
+                calls.clear()
+            }
+        }
+        // Keep cancelledGroups bounded so old group IDs don't accumulate forever.
+        if (cancelledGroups.size > 256) {
+            cancelledGroups.clear()
+            cancelledGroups.add(group)
+        }
+    }
+
+    fun isGroupCancelled(group: String): Boolean =
+        group.isNotEmpty() && cancelledGroups.contains(group)
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -270,11 +300,18 @@ object LegadoHttpClient {
         val ssl = SSLContext.getInstance("TLS").apply {
             init(null, trustAll, SecureRandom())
         }
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 256
+            maxRequestsPerHost = 16
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(64, 3, TimeUnit.MINUTES))
             .cookieJar(cookieJar)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .sslSocketFactory(ssl.socketFactory, trustAll[0] as X509TrustManager)
@@ -285,17 +322,38 @@ object LegadoHttpClient {
     fun execute(
         req: ParsedUrlRequest,
         sourceKey: String = "",
-        concurrentRate: String? = null
+        concurrentRate: String? = null,
+        timeoutMs: Int = 0,
+        cancelGroup: String = ""
     ): LegadoHttpResponse {
+        if (isGroupCancelled(cancelGroup)) {
+            throw java.io.IOException("Cancelled")
+        }
         if (req.useWebView && appContext != null) {
             return executeWebView(req)
         }
         if (sourceKey.isNotEmpty() && !concurrentRate.isNullOrBlank()) {
             throttleIfNeeded(sourceKey, concurrentRate)
         }
+        val effectiveClient = if (timeoutMs > 0) {
+            val totalMs = timeoutMs.toLong().coerceIn(2000L, 60000L)
+            val connectMs = minOf(totalMs, 8000L)
+            client.newBuilder()
+                .connectTimeout(connectMs, TimeUnit.MILLISECONDS)
+                .readTimeout(totalMs, TimeUnit.MILLISECONDS)
+                .writeTimeout(minOf(totalMs, 10000L), TimeUnit.MILLISECONDS)
+                .callTimeout(totalMs, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            client
+        }
         var lastError: Exception? = null
         val maxAttempts = (req.retry.coerceIn(0, 3)) + 1
         for (attempt in 1..maxAttempts) {
+            if (isGroupCancelled(cancelGroup)) {
+                throw java.io.IOException("Cancelled")
+            }
+            var trackedCall: Call? = null
             try {
                 val builder = Request.Builder().url(req.url)
                 if (req.headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
@@ -322,7 +380,19 @@ object LegadoHttpClient {
                     builder.get()
                 }
 
-                client.newCall(builder.build()).execute().use { resp ->
+                val call = effectiveClient.newCall(builder.build())
+                trackedCall = call
+                if (cancelGroup.isNotEmpty()) {
+                    val set = activeGroupCalls.computeIfAbsent(cancelGroup) {
+                        java.util.Collections.synchronizedSet(mutableSetOf())
+                    }
+                    set.add(call)
+                    if (isGroupCancelled(cancelGroup)) {
+                        call.cancel()
+                        throw java.io.IOException("Cancelled")
+                    }
+                }
+                call.execute().use { resp ->
                     val bytes = readBodyBounded(resp.body)
                     val contentType = resp.header("Content-Type") ?: ""
                     val text = decodeBytesSmart(bytes, req.charset, contentType)
@@ -339,11 +409,15 @@ object LegadoHttpClient {
                 }
             } catch (e: Exception) {
                 lastError = e
-                if (attempt >= maxAttempts) break
+                if (isGroupCancelled(cancelGroup) || attempt >= maxAttempts) break
                 try {
                     Thread.sleep(300L * attempt)
                 } catch (_: InterruptedException) {
                     break
+                }
+            } finally {
+                if (cancelGroup.isNotEmpty() && trackedCall != null) {
+                    activeGroupCalls[cancelGroup]?.remove(trackedCall)
                 }
             }
         }

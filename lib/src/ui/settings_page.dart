@@ -29,6 +29,7 @@ import '../util/format.dart';
 import 'ai_chat_page.dart';
 import 'ai_settings_page.dart';
 import 'backup_page.dart';
+import 'cache_manage_page.dart';
 import 'legado_import_page.dart';
 import 'reader/reader_page.dart';
 import 'source/source_manager_page.dart';
@@ -381,6 +382,13 @@ class _SettingsPageState extends State<SettingsPage> {
                       sources: widget.sourceStore,
                     ),
                   ),
+                ),
+                _SettingsNavRow(
+                  glyph: SakuraGlyph.backup,
+                  badgeColor: const Color(0xFF0E7490),
+                  title: '缓存管理',
+                  subtitle: '查看每本书与逐章离线缓存进度、重试失败或清理',
+                  onTap: () => _push(CacheManagePage(store: widget.store)),
                 ),
                 _SettingsNavRow(
                   glyph: SakuraGlyph.performance,

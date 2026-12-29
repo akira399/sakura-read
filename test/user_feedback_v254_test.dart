@@ -28,6 +28,9 @@ class _FakeOnlineBookService extends OnlineBookService {
     BookSource source,
     String bookUrl, {
     SearchBook? seed,
+    Duration? timeout,
+    int maxTocPages = 30,
+    String cancelGroup = '',
   }) {
     calls.add('${source.bookSourceUrl}|$bookUrl');
     return handler(source, bookUrl);

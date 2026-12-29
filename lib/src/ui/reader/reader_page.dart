@@ -17,6 +17,7 @@ import '../../data/epub_parser.dart';
 import '../../data/image_header.dart';
 import '../../data/models.dart';
 import '../../data/paginator.dart';
+import '../../data/offline_download_manager.dart';
 import '../../data/offline_downloader.dart';
 import '../../data/pet_store.dart';
 import '../../data/prefs.dart';
@@ -39,6 +40,7 @@ import '../../features/reader/simulation_turn.dart';
 import '../../features/reader/txt_toc_rule_store.dart';
 import '../../features/reader/txt_toc_rules_page.dart';
 import '../library_search_page.dart';
+import '../cache_manage_page.dart';
 import '../../platform/native_bridge.dart';
 import '../../platform/tts_service.dart';
 import '../../platform/url_launcher.dart';
@@ -174,11 +176,19 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   /// 本章插图目录（EPUB 有插图时非空；正文里的图片标记从这里加载）。
   String? _imageDir;
 
-  /// 离线缓存下载器（仅在线书用；一次一个任务）。
-  final OfflineDownloader _downloader = OfflineDownloader();
+  /// 全局离线缓存管理器（与「缓存管理」页实时联动）。
+  OfflineDownloadManager get _downloadManager =>
+      OfflineDownloadManager.instance;
 
   /// 离线下载进度（null = 未在下载）。
   OfflineDownloadProgress? _offlineProgress;
+
+  void _onDownloadManagerChanged() {
+    if (!mounted) return;
+    final p = _downloadManager.peekState(widget.bookId)?.toOfflineProgress();
+    if (p == null && _offlineProgress == null) return;
+    setState(() => _offlineProgress = p);
+  }
 
   /// 当前章节的朗读段落（含原文偏移，用于自动跟随）。
   List<SpeechParagraph> _ttsParagraphs = const [];
@@ -219,6 +229,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _downloadManager.addListener(_onDownloadManagerChanged);
+    _offlineProgress = _downloadManager
+        .peekState(widget.bookId)
+        ?.toOfflineProgress();
     final book = _book;
     if (book != null &&
         book.format == BookFormat.epub &&
@@ -305,6 +319,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _downloadManager.removeListener(_onDownloadManagerChanged);
     _hideTimer?.cancel();
     _clockTimer?.cancel();
     _saveTimer?.cancel();
@@ -2001,10 +2016,49 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     return href;
   }
 
+  static String? _sanitizeBrowserUrl(String? raw, {String? base}) {
+    if (raw == null) return null;
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    // 剥离 Legado 书源 URL 尾部的请求配置 JSON（如 `url,{"method":"POST"}`）
+    final optIdx = s.indexOf(',{');
+    if (optIdx > 0) {
+      s = s.substring(0, optIdx).trim();
+    }
+    if (s.isEmpty) return null;
+    Uri? uri = Uri.tryParse(s);
+    if (uri != null &&
+        !uri.hasScheme &&
+        base != null &&
+        base.trim().isNotEmpty) {
+      final baseUri = Uri.tryParse(base.trim());
+      if (baseUri != null && baseUri.hasScheme) {
+        uri = baseUri.resolveUri(uri);
+      }
+    }
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    return uri.toString();
+  }
+
+  /// 当前章节适合交给系统浏览器打开的完整原网页地址（依次回落：本章地址 → 书籍详情页 → 书源首页）。
+  String? get _browserSourceUrl {
+    final book = _book;
+    if (book == null || book.format != BookFormat.online) return null;
+    final base = book.path.trim().isNotEmpty ? book.path : book.sourceUrl;
+    return _sanitizeBrowserUrl(_currentChapterUrl, base: base) ??
+        _sanitizeBrowserUrl(book.path, base: book.sourceUrl) ??
+        _sanitizeBrowserUrl(book.sourceUrl);
+  }
+
   /// 用系统浏览器打开「本章来源网址」。
   Future<void> _openChapterSource() async {
-    final url = _currentChapterUrl;
-    if (url == null) return;
+    final url = _browserSourceUrl;
+    if (url == null) {
+      _toastLate('该章节暂无可跳转的网页来源地址');
+      return;
+    }
     final ok = await launchUrlString(url);
     if (!mounted) return;
     if (!ok) {
@@ -2015,47 +2069,27 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 离线缓存：把整本（在线书）提前抓下来，断网也能读。
+  /// 离线缓存：把整本（在线书）提前抓下来，断网也能读（接入全局缓存管理队列）。
   Future<void> _downloadWholeBook() async {
     final book = _book;
     if (book == null || book.format != BookFormat.online) return;
-    if (_downloader.running) {
+    if (_downloadManager.isBookRunning(book.id)) {
       // 已在下载：再点一次 = 暂停
-      _downloader.cancel();
+      _downloadManager.pauseBook(book.id);
+      _toastLate('已暂停缓存，可在「缓存管理」继续或查看详情');
       return;
     }
     final store = widget.store;
-    final cached = await store.cachedChapterCount(book.id);
+    final result = await _downloadManager.startBookDownload(book, store);
     if (!mounted) return;
-    setState(() {
-      _offlineProgress = OfflineDownloadProgress(
-        done: 0,
-        total: book.chapterCount - cached,
-        failed: 0,
-        currentChapter: cached,
-        finished: false,
-        cancelled: false,
-      );
-    });
-
-    final result = await _downloader.download(
-      book,
-      store,
-      from: 0,
-      onProgress: (p) {
-        if (mounted) setState(() => _offlineProgress = p);
-      },
-    );
-
-    if (!mounted) return;
-    setState(() => _offlineProgress = null);
-    final ok = book.chapterCount - result.failed;
+    final st = _downloadManager.stateFor(book);
+    final ok = st.cachedCount;
     _toastLate(
       result.cancelled
-          ? '已暂停缓存（已存 $ok 章，再点一次继续）'
+          ? '已暂停缓存（已存 $ok/${book.chapterCount} 章，可随时继续）'
           : result.failed == 0
-          ? '整本已缓存，断网也能读啦'
-          : '已缓存 $ok 章，${result.failed} 章失败（可重试）',
+          ? '整本已缓存（$ok 章），断网也能读啦'
+          : '已缓存 $ok 章，${result.failed} 章失败（可在缓存管理重试）',
     );
   }
 
@@ -2515,6 +2549,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
+  String? _currentSourceDisplayName(Book? book) {
+    if (book == null || book.format != BookFormat.online) return null;
+    final url = book.sourceUrl?.trim() ?? '';
+    if (url.isEmpty) return null;
+    final src = SourceStore.shared?.byUrl(url);
+    if (src != null && src.bookSourceName.trim().isNotEmpty) {
+      return src.bookSourceName.trim();
+    }
+    final host = Uri.tryParse(url)?.host ?? '';
+    return host.isNotEmpty ? host : url;
+  }
+
   Widget _buildTopBar(ReaderBg bg) {
     final book = _book;
     return ReaderTopBar(
@@ -2526,6 +2572,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       offlineProgress: _offlineProgress,
       currentChapterUrl: _currentChapterUrl,
       annotationCount: _annotations.highlightsAndNotes.length,
+      sourceName: _currentSourceDisplayName(book),
       onBack: () => Navigator.of(context).maybePop(),
       onShowXray: _showXraySheet,
       onShowAnnotations: _showAnnotationsSheet,
@@ -2540,7 +2587,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       onShowSourceSwitch: book?.format == BookFormat.online
           ? _showSourceSwitch
           : null,
-      onOpenChapterSource: _currentChapterUrl != null
+      onOpenChapterSource: _browserSourceUrl != null
           ? _openChapterSource
           : null,
       onAskBook: _openBookAskSheet,
@@ -2695,7 +2742,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                   _showXraySheet();
                 },
               ),
-              if (book.format == BookFormat.online)
+              if (book.format == BookFormat.online) ...[
                 ListTile(
                   leading: Icon(
                     _offlineProgress != null
@@ -2713,6 +2760,23 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                     unawaited(_downloadWholeBook());
                   },
                 ),
+                ListTile(
+                  leading: const Icon(Icons.inventory_2_outlined),
+                  title: const Text('缓存管理'),
+                  subtitle: const Text('查看已缓存书籍、逐章状态与重试失败章节'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CacheManagePage(
+                          store: widget.store,
+                          initialExpandedBookId: book.id,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
               if (_currentChapterUrl != null)
                 ListTile(
                   leading: const Icon(Icons.open_in_new_rounded),

@@ -13,6 +13,7 @@ import '../features/reader/txt_toc_rule.dart';
 import '../features/reader/txt_toc_rule_store.dart';
 import '../platform/native_bridge.dart';
 import '../platform/pdf_engine.dart';
+import '../source/legado_native_engine.dart';
 import '../source/online_book_service.dart';
 import '../source/source_store.dart';
 import 'ebook_parser.dart';
@@ -36,7 +37,9 @@ class ImportResult {
 
 /// 书架数据：SQLite 持久化（无数据库实例时回落 JSON）+ 导入 + 阅读进度。
 class BookStore extends ChangeNotifier with ReliablePersistence {
-  BookStore({this._dirsOverride, this.database});
+  BookStore({AppDirs? dirsOverride, this.database})
+    : _dirsOverride = dirsOverride,
+      _dirs = dirsOverride;
 
   /// 进程内共享实例（供备份恢复等独立模块热更新活书架）。
   static BookStore? shared;
@@ -137,8 +140,32 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     }
   }
 
-  /// 并发检查全部在线书籍的新章节更新（最多 4 并发）。
-  Future<int> checkAllOnlineUpdates(SourceStore sources) async {
+  static int _updateCheckSeq = 0;
+
+  /// 并发检查全部在线书籍的新章节更新（限时快速返回，避免书架下拉刷新长时间转圈）。
+  Future<int> checkAllOnlineUpdates(
+    SourceStore sources, {
+    Duration perBookTimeout = const Duration(seconds: 8),
+    Duration overallTimeout = const Duration(seconds: 12),
+    OnlineBookService Function()? serviceFactory,
+  }) async {
+    final summary = await checkAllOnlineUpdatesDetailed(
+      sources,
+      perBookTimeout: perBookTimeout,
+      overallTimeout: overallTimeout,
+      serviceFactory: serviceFactory,
+    );
+    return summary.updated;
+  }
+
+  /// 带统计明细的书架在线书更新检查：单本超时 8s、整轮总上限 12s，超时立即取消残留请求。
+  Future<({int updated, int checked, int failed, bool timedOut})>
+  checkAllOnlineUpdatesDetailed(
+    SourceStore sources, {
+    Duration perBookTimeout = const Duration(seconds: 8),
+    Duration overallTimeout = const Duration(seconds: 12),
+    OnlineBookService Function()? serviceFactory,
+  }) async {
     final onlineBooks = _books
         .where(
           (b) =>
@@ -146,20 +173,36 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
               (b.sourceUrl?.isNotEmpty ?? false),
         )
         .toList();
-    if (onlineBooks.isEmpty) return 0;
-    final svc = OnlineBookService();
+    if (onlineBooks.isEmpty) {
+      return (updated: 0, checked: 0, failed: 0, timedOut: false);
+    }
+    final svc = serviceFactory?.call() ?? OnlineBookService();
+    final cancelGroup = 'shelf_refresh_${++_updateCheckSeq}';
     var updatedBooks = 0;
+    var checkedBooks = 0;
+    var failedBooks = 0;
+    var cancelled = false;
     var nextIdx = 0;
 
     Future<void> worker() async {
-      while (true) {
+      while (!cancelled) {
         final i = nextIdx++;
         if (i >= onlineBooks.length) return;
         final book = onlineBooks[i];
         final src = sources.byUrl(book.sourceUrl!);
         if (src == null) continue;
         try {
-          final info = await svc.fetchInfo(src, book.path);
+          final info = await svc
+              .fetchInfo(
+                src,
+                book.path,
+                timeout: perBookTimeout,
+                maxTocPages: 6,
+                cancelGroup: cancelGroup,
+              )
+              .timeout(perBookTimeout);
+          if (cancelled) return;
+          checkedBooks++;
           if (info.chapters.length > book.chapterCount) {
             final added = info.chapters.length - book.chapterCount;
             book.chapters
@@ -171,17 +214,35 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
             await saveBook(book);
             updatedBooks++;
           }
-        } catch (_) {}
+        } catch (_) {
+          if (!cancelled) failedBooks++;
+        }
       }
     }
 
+    var timedOut = false;
     try {
-      final n = onlineBooks.length < 4 ? onlineBooks.length : 4;
-      await Future.wait(List.generate(n, (_) => worker()));
+      final n = onlineBooks.length < 6 ? onlineBooks.length : 6;
+      await Future.wait(List.generate(n, (_) => worker())).timeout(
+        overallTimeout,
+        onTimeout: () {
+          timedOut = true;
+          cancelled = true;
+          unawaited(LegadoNativeEngine.cancelGroup(cancelGroup));
+          return const <void>[];
+        },
+      );
     } finally {
+      cancelled = true;
+      unawaited(LegadoNativeEngine.cancelGroup(cancelGroup));
       svc.dispose();
     }
-    return updatedBooks;
+    return (
+      updated: updatedBooks,
+      checked: checkedBooks,
+      failed: failedBooks,
+      timedOut: timedOut,
+    );
   }
 
   final Map<String, Future<void>> _chapterLoads = {};
@@ -844,28 +905,53 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     } catch (_) {}
   }
 
+  static final RegExp _chapterCacheFilePattern = RegExp(r'^ch_v2_(\d+)\.txt$');
+
+  /// 单章离线缓存文件路径（与 [OnlineBookContent] 保持一致）。
+  File chapterCacheFile(String bookId, int chapterIndex) => File(
+    '${chapterCacheDir(bookId).path}/'
+    'ch_v2_${chapterIndex.toString().padLeft(4, '0')}.txt',
+  );
+
+  /// 某本书已缓存的非空章节序号集合（供「缓存管理」精准展示每章状态）。
+  Future<Set<int>> cachedChapterIndices(String bookId) async {
+    final indices = <int>{};
+    try {
+      final dir = chapterCacheDir(bookId);
+      if (!await dir.exists()) return indices;
+      await for (final e in dir.list(followLinks: false)) {
+        if (e is! File) continue;
+        final name = e.uri.pathSegments.last;
+        final m = _chapterCacheFilePattern.firstMatch(name);
+        if (m == null) continue;
+        final idx = int.tryParse(m.group(1)!);
+        if (idx == null) continue;
+        try {
+          if (await e.length() > 0) indices.add(idx);
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return indices;
+  }
+
+  /// 删除某本书某一章的离线缓存文件。
+  Future<bool> deleteCachedChapter(String bookId, int chapterIndex) async {
+    try {
+      final file = chapterCacheFile(bookId, chapterIndex);
+      if (await file.exists()) {
+        await file.delete();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /// 某本书已缓存的章节数（在线书离线缓存用）。
   ///
   /// 统计 `ch_v2_*.txt` 且内容非空的文件——只有真正抓到正文才会写文件，
   /// 所以这个数字就是「断网也能读的章节数」。
-  Future<int> cachedChapterCount(String bookId) async {
-    try {
-      final dir = chapterCacheDir(bookId);
-      if (!await dir.exists()) return 0;
-      var n = 0;
-      await for (final e in dir.list(followLinks: false)) {
-        if (e is! File) continue;
-        final name = e.uri.pathSegments.last;
-        if (!name.startsWith('ch_v2_') || !name.endsWith('.txt')) continue;
-        try {
-          if (await e.length() > 0) n++;
-        } catch (_) {}
-      }
-      return n;
-    } catch (_) {
-      return 0;
-    }
-  }
+  Future<int> cachedChapterCount(String bookId) async =>
+      (await cachedChapterIndices(bookId)).length;
 
   /// 某本书的缓存占用（字节）。
   Future<int> bookCacheBytes(String bookId) async {

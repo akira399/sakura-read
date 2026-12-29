@@ -51,16 +51,30 @@ class LegadoNativeEngine {
     }
   }
 
+  /// Cancel all in-flight native HTTP calls tagged with [cancelGroup].
+  static Future<void> cancelGroup(String cancelGroup) async {
+    if (!isAvailable || cancelGroup.isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('cancelGroup', {
+        'cancelGroup': cancelGroup,
+      });
+    } catch (_) {}
+  }
+
   /// Run book search via native Rhino + OkHttp + Jsoup/XPath/JsonPath engine.
   static Future<List<SearchBook>?> search(
     BookSource source,
     String key, {
     int page = 1,
+    int timeoutMs = 12000,
+    String cancelGroup = '',
   }) async {
     final raw = await _invokeJson('search', {
       'sourceJson': jsonEncode(source.toJson()),
       'key': key,
       'page': page,
+      'timeoutMs': timeoutMs,
+      if (cancelGroup.isNotEmpty) 'cancelGroup': cancelGroup,
     });
     if (raw == null || raw.isEmpty) return null;
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
@@ -117,10 +131,16 @@ class LegadoNativeEngine {
     BookSource source,
     String bookUrl, {
     SearchBook? seed,
+    int timeoutMs = 20000,
+    int maxTocPages = 30,
+    String cancelGroup = '',
   }) async {
     final args = <String, dynamic>{
       'sourceJson': jsonEncode(source.toJson()),
       'bookUrl': bookUrl,
+      'timeoutMs': timeoutMs,
+      'maxTocPages': maxTocPages,
+      if (cancelGroup.isNotEmpty) 'cancelGroup': cancelGroup,
     };
     if (seed != null) {
       args['bookJson'] = jsonEncode(seed.toJson());

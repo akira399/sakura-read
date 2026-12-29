@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../data/book_store.dart';
 import '../data/models.dart';
 import '../data/prefs.dart';
+import 'cache_manage_page.dart';
 
 /// 批量管理书架：多选删除 + 自定义分组。
 ///
@@ -186,6 +187,15 @@ class _ShelfManagePageState extends State<ShelfManagePage> {
               _selected.isEmpty ? '批量管理' : '已选 ${_selected.length} 本',
             ),
             actions: [
+              IconButton(
+                tooltip: '缓存管理',
+                icon: const Icon(Icons.cloud_download_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => CacheManagePage(store: widget.store),
+                  ),
+                ),
+              ),
               TextButton(
                 onPressed: books.isEmpty ? null : _selectAll,
                 child: Text(allSelected ? '取消全选' : '全选'),
