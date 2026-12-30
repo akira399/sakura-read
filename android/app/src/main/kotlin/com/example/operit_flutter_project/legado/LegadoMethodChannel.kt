@@ -77,7 +77,15 @@ object LegadoMethodChannel {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"
                             val exploreUrl = call.argument<String>("exploreUrl") ?: ""
                             val page = call.argument<Int>("page") ?: 1
-                            LegadoWebBook.explore(sourceJson, exploreUrl, page)
+                            val timeoutMs = call.argument<Int>("timeoutMs") ?: 12000
+                            val cancelGroup = call.argument<String>("cancelGroup") ?: ""
+                            LegadoWebBook.explore(
+                                sourceJson,
+                                exploreUrl,
+                                page,
+                                timeoutMs = timeoutMs,
+                                cancelGroup = cancelGroup
+                            )
                         }
                         "getBookInfo" -> {
                             val sourceJson = call.argument<String>("sourceJson") ?: "{}"

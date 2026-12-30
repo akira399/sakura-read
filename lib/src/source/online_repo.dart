@@ -583,8 +583,15 @@ class OnlineRepo {
       if (d is! List) return const [];
       decoded = d;
     } catch (_) {
-      // 非法 JSON（书源写坏 / 被截断）：静默返回空，由 UI 提示该源不可用
-      return const [];
+      try {
+        final cleaned = raw.replaceAll(RegExp(r',\s*([\]}])'), r'$1');
+        final d = jsonDecode(cleaned);
+        if (d is! List) return const [];
+        decoded = d;
+      } catch (_) {
+        // 非法 JSON（书源写坏 / 被截断）：静默返回空，由 UI 提示该源不可用
+        return const [];
+      }
     }
     final out = <ExploreCategory>[];
     for (final item in decoded) {
@@ -599,10 +606,10 @@ class OnlineRepo {
     return out;
   }
 
-  /// 解析行格式（`标题::地址` / `标题,地址` / 纯地址）。
+  /// 解析行格式（`标题::地址` / `&&` 分隔 / `标题,地址` / 纯地址）。
   static List<ExploreCategory> _parseLineCategories(String raw) {
     final out = <ExploreCategory>[];
-    for (final line in raw.split('\n')) {
+    for (final line in raw.split(RegExp(r'&&|\r?\n'))) {
       final item = line.trim();
       if (item.isEmpty || item.startsWith('#')) continue;
       var title = '';
@@ -614,8 +621,20 @@ class OnlineRepo {
       } else {
         final comma = item.indexOf(',');
         if (comma >= 0) {
-          title = item.substring(0, comma).trim();
-          url = item.substring(comma + 1).trim();
+          final left = item.substring(0, comma).trim();
+          final right = item.substring(comma + 1).trim();
+          final leftIsUrl =
+              left.startsWith('http://') ||
+              left.startsWith('https://') ||
+              left.startsWith('/');
+          if (!leftIsUrl && right.isNotEmpty) {
+            title = left;
+            url = right;
+          } else if (leftIsUrl) {
+            url = item;
+          } else {
+            continue;
+          }
         } else if (item.startsWith('http://') ||
             item.startsWith('https://') ||
             item.startsWith('/')) {
@@ -634,12 +653,13 @@ class OnlineRepo {
     return out;
   }
 
-  /// 该书源的 exploreUrl 是否为 JS 脚本（发现页无法支持）。
+  /// 该书源的 exploreUrl 是否为 JS 脚本（发现页在 Android 原生引擎上动态执行）。
   static bool hasJsExplore(BookSource source) {
     final raw = source.exploreUrl?.trim() ?? '';
     return raw.startsWith('@js:') ||
+        raw.startsWith('@JS:') ||
         raw.startsWith('<js>') ||
-        raw.startsWith('@JS:');
+        raw.contains('<js>');
   }
 
   /// 异步解析发现分类（在 Android 上支持 `@js:` / `<js>...</js>` 动态生成分类）。
@@ -662,36 +682,63 @@ class OnlineRepo {
     BookSource source,
     ExploreCategory category, {
     int page = 1,
+    Duration? timeout,
+    String cancelGroup = '',
   }) async {
+    final effectiveTimeout = timeout ?? perSourceTimeout;
     if (LegadoNativeEngine.isAvailable) {
-      try {
-        await _gateFor(source).waitSlot();
-        final nativeBooks = await LegadoNativeEngine.explore(
-          source,
-          category.url,
-          page: page,
-        );
-        if (nativeBooks != null) return nativeBooks;
-      } catch (_) {}
+      await _gateFor(source).waitSlot();
+      final nativeBooks = await LegadoNativeEngine.explore(
+        source,
+        category.url,
+        page: page,
+        timeoutMs: effectiveTimeout.inMilliseconds,
+        cancelGroup: cancelGroup,
+      );
+      if (nativeBooks != null) return nativeBooks;
     }
-    final url = _renderExploreUrl(category.url, source.bookSourceUrl, page);
-    final headers = _mergeHeaders(source, const {});
-    await _gateFor(source).waitSlot();
-    final resp = await _client.get(
-      url,
-      headers: headers,
-      timeout: perSourceTimeout,
+    final req = await buildRequestAsync(
+      category.url,
+      source.bookSourceUrl,
+      {'page': page},
+      sourceKey: source.bookSourceUrl,
+      cookieBridge: _client,
+      httpAsync: _client.asJsAsyncHttpCallback(timeout: effectiveTimeout),
     );
+    final headers = _mergeHeaders(source, req.options);
+    final method = (req.options['method']?.toString() ?? 'GET').toUpperCase();
+    final charset = req.options['charset']?.toString();
+    await _gateFor(source).waitSlot();
+    SourceResponse resp;
+    if (method == 'POST') {
+      final bodyTpl = req.options['body']?.toString() ?? '';
+      final body = await renderUrlTemplateAsync(
+        bodyTpl,
+        {'page': page},
+        baseUrl: source.bookSourceUrl,
+        sourceKey: source.bookSourceUrl,
+        cookieBridge: _client,
+        httpAsync: _client.asJsAsyncHttpCallback(timeout: effectiveTimeout),
+      );
+      resp = await _client.post(
+        req.url,
+        headers: headers,
+        body: body,
+        charset: charset,
+        timeout: effectiveTimeout,
+        retries: 0,
+      );
+    } else {
+      resp = await _client.get(
+        req.url,
+        headers: headers,
+        charset: charset,
+        timeout: effectiveTimeout,
+        retries: 0,
+      );
+    }
     if (!resp.ok) throw SourceHttpException('HTTP ${resp.statusCode}');
     return parseExplorePage(source, resp.body);
-  }
-
-  /// 把分类地址渲染为可请求的绝对地址（补全相对路径 + `{{page}}` 占位）。
-  static String _renderExploreUrl(String raw, String base, int page) {
-    var s = raw.trim();
-    // 分页占位（Legado 支持 {{page}} / {page}）
-    s = s.replaceAll('{{page}}', '$page').replaceAll('{page}', '$page');
-    return resolveUrl(s, base);
   }
 
   /// 解析发现页书单。
@@ -701,10 +748,20 @@ class OnlineRepo {
   /// 于是 bookList 取不到 → 解析出 0 本书（用户反馈「发现页什么都没有」）。
   /// 这里改为「exploreRule 有 bookList 才用它，否则回退 searchRule」。
   List<SearchBook> parseExplorePage(BookSource source, String body) {
-    final rule = _pickExploreRule(source);
-    // ExploreRule 与 SearchRule 字段同名，这里统一取字段
-    final listRule = _exploreField(rule, 'bookList');
+    final er = source.exploreRule;
+    final sr = source.searchRule;
+    final hasExploreList =
+        er != null && (er.bookList?.trim().isNotEmpty ?? false);
+    final listRule = hasExploreList ? er.bookList : sr?.bookList;
     if (listRule == null || listRule.trim().isEmpty) return const [];
+
+    String? pickField(String key) {
+      if (hasExploreList) {
+        final ev = _exploreField(er, key);
+        if (ev != null && ev.trim().isNotEmpty) return ev;
+      }
+      return _exploreField(sr, key);
+    }
 
     final engine = AnalyzeRule(
       body,
@@ -718,51 +775,31 @@ class OnlineRepo {
       if (!(item is dom.Element || item is xml.XmlElement || item is Map)) {
         continue;
       }
-      final name = _field(engine, _exploreField(rule, 'name'), item);
+      final name = _field(engine, pickField('name'), item);
       if (name == null || name.isEmpty) continue;
-      final bookUrlRaw = _field(engine, _exploreField(rule, 'bookUrl'), item);
-      final coverRaw = _field(engine, _exploreField(rule, 'coverUrl'), item);
+      final bookUrlRaw = _field(engine, pickField('bookUrl'), item);
+      final coverRaw = _field(engine, pickField('coverUrl'), item);
       books.add(
         SearchBook(
           origin: source.bookSourceUrl,
           originName: source.bookSourceName,
           name: name,
-          author: _field(engine, _exploreField(rule, 'author'), item),
-          kind: _field(engine, _exploreField(rule, 'kind'), item),
-          intro: _field(engine, _exploreField(rule, 'intro'), item),
+          author: _field(engine, pickField('author'), item),
+          kind: _field(engine, pickField('kind'), item),
+          intro: _field(engine, pickField('intro'), item),
           coverUrl: coverRaw == null
               ? null
               : resolveUrl(coverRaw, source.bookSourceUrl),
           bookUrl: bookUrlRaw == null
               ? null
               : resolveUrl(bookUrlRaw, source.bookSourceUrl),
-          latestChapterTitle: _field(
-            engine,
-            _exploreField(rule, 'lastChapter'),
-            item,
-          ),
-          time: _field(engine, _exploreField(rule, 'updateTime'), item),
-          wordCount: _field(engine, _exploreField(rule, 'wordCount'), item),
+          latestChapterTitle: _field(engine, pickField('lastChapter'), item),
+          time: _field(engine, pickField('updateTime'), item),
+          wordCount: _field(engine, pickField('wordCount'), item),
         ),
       );
     }
     return books;
-  }
-
-  /// 选择用于发现页解析的规则。
-  ///
-  /// 实测（用户 1093 个真实书源）：
-  /// - 511 个源有 `ruleExplore`，其中不少 bookList 直接用 `<js>` 或指向搜索规则；
-  /// - 291 个源的 `ruleExplore` 是**空对象 `{}`**（非 null），
-  ///   此时必须回退到 `ruleSearch`（Legado 里发现页与搜索页列表结构常一致）。
-  Object? _pickExploreRule(BookSource source) {
-    final er = source.exploreRule;
-    if (er != null) {
-      final list = er.bookList?.trim();
-      // 有可用的 bookList 才认它（空对象 / 空字段一律回退）
-      if (list != null && list.isNotEmpty) return er;
-    }
-    return source.searchRule;
   }
 
   /// 从 ExploreRule / SearchRule 取同名字段（两者字段名一致）。
@@ -805,10 +842,18 @@ class OnlineRepo {
     BookSource source,
     ExploreCategory category, {
     int page = 1,
+    Duration? timeout,
+    String cancelGroup = '',
   }) async {
     final started = DateTime.now();
     try {
-      final books = await exploreOne(source, category, page: page);
+      final books = await exploreOne(
+        source,
+        category,
+        page: page,
+        timeout: timeout,
+        cancelGroup: cancelGroup,
+      );
       return SourceExploreResult(
         source: source,
         books: books,
@@ -864,13 +909,47 @@ class OnlineRepo {
     return [for (final r in results) ?r];
   }
 
-  /// 所有支持发现页的书源（按名称排序），供发现页顶部选择。
-  List<BookSource> exploreCapableSources() {
+  /// 所有支持发现页的书源（智能排序：已验证可用 > 置顶 > 未失效 > 权重高 > 静态优先 > 顺序/名称）。
+  List<BookSource> exploreCapableSources({
+    bool includeJs = false,
+    Set<String> workingUrls = const {},
+    Set<String> failedUrls = const {},
+  }) {
+    final allowJs = includeJs || LegadoNativeEngine.isAvailable;
+    final staticFlags = <String, bool>{};
     final out = <BookSource>[];
     for (final s in store.enabled) {
-      if (parseExploreCategories(s).isNotEmpty) out.add(s);
+      if (!s.enabledExplore) continue;
+      final staticCats = parseExploreCategories(s);
+      if (staticCats.isNotEmpty) {
+        staticFlags[s.bookSourceUrl] = true;
+        out.add(s);
+      } else if (allowJs && hasJsExplore(s)) {
+        staticFlags[s.bookSourceUrl] = false;
+        out.add(s);
+      }
     }
-    out.sort((a, b) => a.bookSourceName.compareTo(b.bookSourceName));
+    out.sort((a, b) {
+      final aUrl = a.bookSourceUrl;
+      final bUrl = b.bookSourceUrl;
+      final aw = workingUrls.contains(aUrl) ? 1 : 0;
+      final bw = workingUrls.contains(bUrl) ? 1 : 0;
+      if (aw != bw) return bw.compareTo(aw);
+      final ap = store.isPinned(aUrl) ? 1 : 0;
+      final bp = store.isPinned(bUrl) ? 1 : 0;
+      if (ap != bp) return bp.compareTo(ap);
+      final af = failedUrls.contains(aUrl) ? 1 : 0;
+      final bf = failedUrls.contains(bUrl) ? 1 : 0;
+      if (af != bf) return af.compareTo(bf);
+      final wc = b.weight.compareTo(a.weight);
+      if (wc != 0) return wc;
+      final as = (staticFlags[aUrl] ?? false) ? 1 : 0;
+      final bs = (staticFlags[bUrl] ?? false) ? 1 : 0;
+      if (as != bs) return bs.compareTo(as);
+      final oc = a.customOrder.compareTo(b.customOrder);
+      if (oc != 0) return oc;
+      return a.bookSourceName.compareTo(b.bookSourceName);
+    });
     return out;
   }
 
@@ -879,11 +958,17 @@ class OnlineRepo {
     var capable = 0;
     var jsOnly = 0;
     final enabled = store.enabled;
+    final allowJs = LegadoNativeEngine.isAvailable;
     for (final s in enabled) {
+      if (!s.enabledExplore) continue;
       if (parseExploreCategories(s).isNotEmpty) {
         capable++;
       } else if (hasJsExplore(s)) {
-        jsOnly++;
+        if (allowJs) {
+          capable++;
+        } else {
+          jsOnly++;
+        }
       }
     }
     return (capable: capable, total: enabled.length, jsOnly: jsOnly);

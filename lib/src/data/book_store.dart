@@ -298,10 +298,39 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     return book;
   }
 
+  /// 批量加入在线书籍（单事务落盘 + 单次通知），适合备份极速导入。
+  Future<int> addOnlineBatch(List<Book> books) async {
+    if (books.isEmpty) return 0;
+    final seenPaths = <String>{
+      for (final b in _books)
+        if (b.format == BookFormat.online) b.path,
+    };
+    final added = <Book>[];
+    for (final book in books) {
+      if (book.format == BookFormat.online && !seenPaths.add(book.path)) {
+        continue;
+      }
+      _books.add(book);
+      added.add(book);
+    }
+    if (added.isEmpty) return 0;
+    final db = database;
+    if (db != null) {
+      _dbQueue = _dbQueue
+          .then((_) => db.upsertBooksBatch(added, replaceChapters: false))
+          .catchError((Object _) {});
+      await _dbQueue;
+    } else {
+      _saveSoon();
+    }
+    notifyListeners();
+    return added.length;
+  }
+
   /// 在线书籍：切换书源（更新书页地址 / 源地址 / 目录，并清空该书的章节缓存）。
   ///
-  /// 保留阅读进度（章节序号夹取到新目录范围，章内偏移归零）；[preserveMeta] 为 true 时
-  /// 保留原有非空书名 / 作者 / 简介（及封面），防止差源覆盖优质资料。
+  /// 保留阅读进度（空壳书优先按原章节标题匹配新目录索引，否则夹取到新目录范围，
+  /// 章内偏移归零）；[preserveMeta] 为 true 时保留原有非空书名 / 作者 / 简介。
   Future<void> switchOnlineSource(
     String id, {
     required String path,
@@ -312,11 +341,23 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     String? intro,
     bool preserveMeta = false,
     int? bookType,
+    String? originName,
+    String? tocUrl,
   }) async {
     final b = byId(id);
     if (b == null || b.format != BookFormat.online) return;
+    final prevChapterTitle =
+        b.chapters.isNotEmpty &&
+            b.chapterIndex >= 0 &&
+            b.chapterIndex < b.chapters.length
+        ? b.chapters[b.chapterIndex].title.trim()
+        : b.latestChapterTitle.trim();
     b.path = path;
     b.sourceUrl = sourceUrl;
+    b.tocUrl = (tocUrl ?? '').trim();
+    if (originName != null && originName.trim().isNotEmpty) {
+      b.originName = originName.trim();
+    }
     if (bookType != null) {
       b.bookType = bookType;
       b.mangaMode = bookType == 2;
@@ -324,6 +365,8 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     b.chapters
       ..clear()
       ..addAll(chapters);
+    b.storedChapterCount = chapters.length;
+    b.latestChapterTitle = chapters.isNotEmpty ? chapters.last.title : '';
     final t = (title ?? '').trim();
     if (t.isNotEmpty && (!preserveMeta || b.title.trim().isEmpty)) {
       b.title = t;
@@ -336,9 +379,19 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     if (i.isNotEmpty && (!preserveMeta || b.intro.trim().isEmpty)) {
       b.intro = i;
     }
-    b.chapterIndex = chapters.isEmpty
-        ? 0
-        : b.chapterIndex.clamp(0, chapters.length - 1).toInt();
+    if (chapters.isEmpty) {
+      b.chapterIndex = 0;
+    } else if (prevChapterTitle.isNotEmpty) {
+      final matched = _matchChapterIndexByHint(
+        chapters,
+        prevChapterTitle,
+        b.chapterIndex,
+      );
+      b.chapterIndex =
+          matched ?? b.chapterIndex.clamp(0, chapters.length - 1).toInt();
+    } else {
+      b.chapterIndex = b.chapterIndex.clamp(0, chapters.length - 1).toInt();
+    }
     b.charOffset = 0;
     b.lastReadAt = DateTime.now().millisecondsSinceEpoch;
     try {
@@ -346,8 +399,46 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
       if (await dir.exists()) await dir.delete(recursive: true);
     } catch (_) {}
     _persistUpsert(b);
+    if (database != null) {
+      await _dbQueue;
+    }
     notifyListeners();
   }
+
+  static int? _matchChapterIndexByHint(
+    List<ChapterRef> chapters,
+    String hint,
+    int fallbackIndex,
+  ) {
+    final normHint = _normalizeChapterTitle(hint);
+    if (normHint.isEmpty) return null;
+    int? bestExact;
+    var bestExactDist = 1 << 30;
+    int? bestSub;
+    var bestSubDist = 1 << 30;
+    for (var i = 0; i < chapters.length; i++) {
+      final normTitle = _normalizeChapterTitle(chapters[i].title);
+      if (normTitle.isEmpty) continue;
+      final dist = (i - fallbackIndex).abs();
+      if (normTitle == normHint) {
+        if (dist < bestExactDist) {
+          bestExactDist = dist;
+          bestExact = i;
+        }
+      } else if (normHint.length >= 4 &&
+          (normTitle.contains(normHint) || normHint.contains(normTitle))) {
+        if (dist < bestSubDist) {
+          bestSubDist = dist;
+          bestSub = i;
+        }
+      }
+    }
+    return bestExact ?? bestSub;
+  }
+
+  static String _normalizeChapterTitle(String raw) => raw
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s\u3000·:：,，.。!！?？、—\-_\(\)（）\[\]【】]'), '');
 
   /// 从书架移除一本书。
   ///

@@ -465,6 +465,9 @@ class ReaderBottomBar extends StatelessWidget {
     this.onToggleNightMode,
     this.onToggleAutoRead,
     this.autoReadActive = false,
+    this.chapterPageIndex,
+    this.chapterPageCount,
+    this.chapterProgressMode = true,
   });
 
   final bool visible;
@@ -473,6 +476,9 @@ class ReaderBottomBar extends StatelessWidget {
   final Book? book;
   final int chapterIndex;
   final double progress;
+  final int? chapterPageIndex;
+  final int? chapterPageCount;
+  final bool chapterProgressMode;
   final bool ttsActive;
   final VoidCallback onPrevChapter;
   final VoidCallback onNextChapter;
@@ -518,6 +524,9 @@ class ReaderBottomBar extends StatelessWidget {
                     progress: progress,
                     palette: palette,
                     book: b,
+                    chapterPageIndex: chapterPageIndex,
+                    chapterPageCount: chapterPageCount,
+                    chapterProgressMode: chapterProgressMode,
                     onJump: onJumpProgress,
                   ),
                   const SizedBox(height: 4),
@@ -680,12 +689,18 @@ class _ReaderProgressSlider extends StatefulWidget {
     required this.palette,
     required this.onJump,
     this.book,
+    this.chapterPageIndex,
+    this.chapterPageCount,
+    this.chapterProgressMode = true,
   });
 
   final double progress;
   final ReaderChromePalette palette;
   final ValueChanged<double> onJump;
   final Book? book;
+  final int? chapterPageIndex;
+  final int? chapterPageCount;
+  final bool chapterProgressMode;
 
   @override
   State<_ReaderProgressSlider> createState() => _ReaderProgressSliderState();
@@ -694,16 +709,45 @@ class _ReaderProgressSlider extends StatefulWidget {
 class _ReaderProgressSliderState extends State<_ReaderProgressSlider> {
   double? _dragging;
 
+  int? _displayPage(double value) {
+    final total = widget.chapterPageCount;
+    if (total == null || total <= 0) return null;
+    if (total == 1) return 1;
+    if (_dragging == null && widget.chapterPageIndex != null) {
+      return (widget.chapterPageIndex! + 1).clamp(1, total);
+    }
+    return ((value * (total - 1)).round() + 1).clamp(1, total);
+  }
+
   String _previewLabel(double value) {
+    final pct = (value * 100).round();
+    if (widget.chapterProgressMode) {
+      final total = widget.chapterPageCount;
+      final page = _displayPage(value);
+      if (page != null && total != null && total > 0) {
+        return '本章 · 第 $page/$total 页 · $pct%';
+      }
+      return '本章进度 · $pct%';
+    }
     final b = widget.book;
     if (b == null || b.chapterCount == 0) {
-      return '${(value * 100).round()}%';
+      return '$pct%';
     }
     final idx = (value * b.chapterCount).floor().clamp(0, b.chapterCount - 1);
     final title = idx < b.chapters.length ? b.chapters[idx].title : '';
-    final pct = (value * 100).round();
     if (title.isEmpty) return '第 ${idx + 1}/${b.chapterCount} 章 · $pct%';
     return '第 ${idx + 1}/${b.chapterCount} 章 · $title · $pct%';
+  }
+
+  String _pillLabel(double value) {
+    if (widget.chapterProgressMode) {
+      final total = widget.chapterPageCount;
+      final page = _displayPage(value);
+      if (page != null && total != null && total > 0) {
+        return '$page/$total';
+      }
+    }
+    return '${(value * 100).round()}%';
   }
 
   @override
@@ -772,7 +816,7 @@ class _ReaderProgressSliderState extends State<_ReaderProgressSlider> {
               ),
               alignment: Alignment.center,
               child: Text(
-                '${(value * 100).round()}%',
+                _pillLabel(value),
                 maxLines: 1,
                 softWrap: false,
                 style: TextStyle(

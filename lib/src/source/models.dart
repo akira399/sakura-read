@@ -432,7 +432,7 @@ class BookSource {
     this.bookUrlPattern,
     this.customOrder = 0,
     this.enabled = true,
-    this.enabledExplore = false,
+    this.enabledExplore = true,
     this.enabledCookieJar = false,
     this.concurrentRate,
     this.header,
@@ -546,7 +546,7 @@ class BookSource {
       bookUrlPattern: _s(m['bookUrlPattern']),
       customOrder: _i(m['customOrder']) ?? 0,
       enabled: _b(m['enabled'], true),
-      enabledExplore: _b(m['enabledExplore'], false),
+      enabledExplore: _b(m['enabledExplore'], true),
       enabledCookieJar: _b(m['enabledCookieJar'], false),
       concurrentRate: _s(m['concurrentRate']),
       header: _s(m['header']),
@@ -614,7 +614,7 @@ class BookSource {
   };
 
   /// 复制并替换部分字段（当前用于启用状态切换）。
-  BookSource copyWith({bool? enabled}) => BookSource(
+  BookSource copyWith({bool? enabled, bool? enabledExplore}) => BookSource(
     bookSourceUrl: bookSourceUrl,
     bookSourceName: bookSourceName,
     bookSourceGroup: bookSourceGroup,
@@ -622,7 +622,7 @@ class BookSource {
     bookUrlPattern: bookUrlPattern,
     customOrder: customOrder,
     enabled: enabled ?? this.enabled,
-    enabledExplore: enabledExplore,
+    enabledExplore: enabledExplore ?? this.enabledExplore,
     enabledCookieJar: enabledCookieJar,
     concurrentRate: concurrentRate,
     header: header,

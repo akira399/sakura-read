@@ -1,14 +1,14 @@
 // 发现页：按书源分类浏览书单。
 //
-// 结构（与 Legado 一致）：
-//   顶部「书源」下拉 → 选中源后显示该源的分类标签 → 点分类展示书单
-//
-// 为什么不是「跨源共享分类名」：实测 1093 个书源里，各家的分类名完全不同
-// （七猫叫「男生 / 都市人生」，PO18 叫「都市 / 浓情」），按分类名跨源匹配
-// 永远匹配不到 —— 首版就是这么写错的（用户反馈「发现页什么都没有」）。
-//
-// exploreUrl 支持三种写法（实测分布）：
-//   行格式 `标题::地址`（316 个）、JSON 数组（318 个）、JS 脚本（168 个，不支持）
+// 结构与体验：
+//   1. 智能排序：已验证可用 > 置顶 > 未失效 > 权重高 > 静态优先 > 顺序/名称；
+//   2. 自动挑源：首次进入发现页若默认源失败，自动快速尝试后续候选直到找到有书的源；
+//   3. 并发健康检测：一键并发检测全部发现源可用性，可筛选「仅看可用源」，并可一键关闭失效发现源（不影响搜书）；
+//   4. 可搜索、按分组筛选的高性能书源选择器（ListView.builder，千源不卡顿）+ 置顶常用源；
+//   5. 分页加载更多书单。
+import 'dart:async';
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import '../../core/theme/sakura_layout.dart';
@@ -16,11 +16,27 @@ import '../../data/book_store.dart';
 import '../../data/prefs.dart';
 import '../../features/book_source/source_debugger_page.dart';
 import '../../features/rss/rss_page.dart';
+import '../../source/legado_native_engine.dart';
 import '../../source/models.dart';
 import '../../source/online_repo.dart';
 import '../../source/source_store.dart';
 import '../widgets/cute.dart';
 import 'online_book_page.dart';
+
+/// 单个书源的发现页健康检测快照。
+class _ExploreHealth {
+  const _ExploreHealth({
+    required this.ok,
+    this.bookCount = 0,
+    this.elapsedMs = 0,
+    this.error,
+  });
+
+  final bool ok;
+  final int bookCount;
+  final int elapsedMs;
+  final String? error;
+}
 
 /// 同名书的多个来源。
 class _MergedBook {
@@ -50,7 +66,17 @@ class DiscoverPage extends StatefulWidget {
 }
 
 class _DiscoverPageState extends State<DiscoverPage> {
-  late final OnlineRepo _repo = OnlineRepo(store: widget.sourceStore);
+  static int _probeSeq = 0;
+
+  late final OnlineRepo _repo = OnlineRepo(
+    store: widget.sourceStore,
+    perSourceTimeout: const Duration(seconds: 8),
+  );
+  final ScrollController _scrollController = ScrollController();
+
+  /// 会话级健康缓存与分类缓存（切 tab / 重进页面保留）。
+  final Map<String, _ExploreHealth> _healthMap = {};
+  final Map<String, List<ExploreCategory>> _catCache = {};
 
   /// 支持发现页的书源。
   List<BookSource> _sources = const [];
@@ -66,8 +92,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   int _loadSeq = 0;
   bool _loading = false;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  int _page = 1;
+  String? _statusHint;
   String? _error;
   List<_MergedBook> _books = const [];
+
+  /// 并发健康检测状态。
+  bool _probing = false;
+  bool _probeCancelled = false;
+  bool _onlyWorking = false;
+  int _probeDone = 0;
+  int _probeTotal = 0;
+  String _probeCancelGroup = '';
 
   /// 当前模式：0 = 书源发现，1 = RSS 订阅。
   int _mode = 0;
@@ -75,34 +113,93 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// 统计信息（无可用源时提示用）。
   ({int capable, int total, int jsOnly})? _stats;
 
+  Set<String> get _workingUrls => {
+    for (final e in _healthMap.entries)
+      if (e.value.ok) e.key,
+  };
+
+  Set<String> get _failedUrls => {
+    for (final e in _healthMap.entries)
+      if (!e.value.ok) e.key,
+  };
+
+  bool get _isTestEnv => Platform.environment['FLUTTER_TEST'] == 'true';
+
+  List<BookSource> get _displaySources {
+    if (!_onlyWorking) return _sources;
+    final working = _workingUrls;
+    final filtered = _sources
+        .where((s) => working.contains(s.bookSourceUrl))
+        .toList();
+    return filtered.isEmpty ? _sources : filtered;
+  }
+
   @override
   void initState() {
     super.initState();
-    // 书源在别的页面被导入 / 启用 / 删除时（本页常驻 IndexedStack），
-    // 及时刷新可用源列表，避免用户导入后回到发现页仍是空的。
+    _scrollController.addListener(_onScroll);
     widget.sourceStore.addListener(_onStoreChanged);
-    _reloadSources(autoSelect: true);
+    _reloadSources(autoSelect: true, autoFallback: !_isTestEnv);
   }
 
   @override
   void dispose() {
+    _stopProbe(notify: false);
+    _scrollController.dispose();
     _repo.dispose();
     widget.sourceStore.removeListener(_onStoreChanged);
     super.dispose();
   }
 
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore) return;
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 280) {
+      _loadMore();
+    }
+  }
+
+  List<BookSource> _sortedCapable() => _repo.exploreCapableSources(
+    workingUrls: _workingUrls,
+    failedUrls: _failedUrls,
+  );
+
+  List<ExploreCategory> _syncCatsFor(BookSource s) {
+    final cached = _catCache[s.bookSourceUrl];
+    if (cached != null && cached.isNotEmpty) return cached;
+    final parsed = OnlineRepo.parseExploreCategories(s);
+    if (parsed.isNotEmpty) _catCache[s.bookSourceUrl] = parsed;
+    return parsed;
+  }
+
+  Future<List<ExploreCategory>> _resolveCatsFor(BookSource s) async {
+    final syncCats = _syncCatsFor(s);
+    if (syncCats.isNotEmpty) return syncCats;
+    if (OnlineRepo.hasJsExplore(s)) {
+      final asyncCats = await OnlineRepo.parseExploreCategoriesAsync(s);
+      if (asyncCats.isNotEmpty) {
+        _catCache[s.bookSourceUrl] = asyncCats;
+      }
+      return asyncCats;
+    }
+    return const [];
+  }
+
   void _onStoreChanged() {
     if (!mounted) return;
-    final list = _repo.exploreCapableSources();
+    final list = _sortedCapable();
     final keep = _source;
     final keepAlive =
         keep != null && list.any((s) => s.bookSourceUrl == keep.bookSourceUrl);
     setState(() {
       _sources = list;
       _stats = _repo.exploreStats();
+      if (_onlyWorking && _workingUrls.isEmpty) _onlyWorking = false;
       if (keepAlive) return;
       _books = const [];
       _error = null;
+      _statusHint = null;
       if (list.isEmpty) {
         _source = null;
         _categories = const [];
@@ -110,80 +207,410 @@ class _DiscoverPageState extends State<DiscoverPage> {
         return;
       }
       _source = list.first;
-      _categories = OnlineRepo.parseExploreCategories(list.first);
+      _categories = _syncCatsFor(list.first);
       _category = _categories.isEmpty ? null : _categories.first;
     });
-    if (!keepAlive && _category != null) _load();
+    if (!keepAlive && _source != null) {
+      unawaited(_selectSource(_source!, autoFallback: !_isTestEnv));
+    }
   }
 
   /// 重新枚举支持发现页的书源。
-  void _reloadSources({bool autoSelect = false}) {
-    final list = _repo.exploreCapableSources();
+  void _reloadSources({bool autoSelect = false, bool autoFallback = false}) {
+    final list = _sortedCapable();
     setState(() {
       _sources = list;
       _stats = _repo.exploreStats();
-      if (list.isNotEmpty && (_source == null || autoSelect)) {
+      if (list.isEmpty) {
+        _source = null;
+        _categories = const [];
+        _category = null;
+        _books = const [];
+        _error = null;
+        _statusHint = null;
+        return;
+      }
+      if (_source == null ||
+          autoSelect ||
+          !list.any((s) => s.bookSourceUrl == _source!.bookSourceUrl)) {
         _source = list.first;
-        _categories = OnlineRepo.parseExploreCategories(list.first);
+        _categories = _syncCatsFor(list.first);
         _category = _categories.isNotEmpty ? _categories.first : null;
       }
     });
-    if (_category != null) _load();
+    final current = _source;
+    if (current != null && !autoSelect && _category != null) {
+      _load();
+    } else if (current != null && autoSelect) {
+      if (_isTestEnv) {
+        if (_category != null) _load();
+      } else {
+        unawaited(_selectSource(current, autoFallback: autoFallback));
+      }
+    }
   }
 
-  /// 切换书源（支持异步求值 `@js:` / `<js>` exploreUrl）。
-  Future<void> _selectSource(BookSource s) async {
-    final syncCats = OnlineRepo.parseExploreCategories(s);
+  /// 切换书源（支持异步求值 `@js:` / `<js>` exploreUrl；可选自动回退查找可用源）。
+  Future<void> _selectSource(BookSource s, {bool autoFallback = false}) async {
+    if (autoFallback && _workingUrls.isEmpty && _sources.length > 1) {
+      await _autoFindWorkingSource(startFrom: s);
+      return;
+    }
+    final seq = ++_loadSeq;
+    final syncCats = _syncCatsFor(s);
     setState(() {
       _source = s;
       _categories = syncCats;
       _category = syncCats.isNotEmpty ? syncCats.first : null;
       _books = const [];
       _error = null;
+      _statusHint = null;
+      _page = 1;
+      _hasMore = true;
+      _loading = true;
     });
     if (syncCats.isEmpty && OnlineRepo.hasJsExplore(s)) {
-      final asyncCats = await OnlineRepo.parseExploreCategoriesAsync(s);
-      if (!mounted || _source?.bookSourceUrl != s.bookSourceUrl) return;
+      final asyncCats = await _resolveCatsFor(s);
+      if (!mounted || seq != _loadSeq) return;
+      if (asyncCats.isEmpty) {
+        _healthMap[s.bookSourceUrl] = const _ExploreHealth(
+          ok: false,
+          error: '分类脚本未返回可用分类',
+        );
+        setState(() {
+          _loading = false;
+          _error = '该书源的分类脚本未返回有效分类';
+        });
+        return;
+      }
       setState(() {
         _categories = asyncCats;
-        _category = asyncCats.isNotEmpty ? asyncCats.first : null;
+        _category = asyncCats.first;
       });
     }
-    if (_category != null) _load();
+    if (_category == null) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _loading = false;
+        _error = '该书源没有可用分类';
+      });
+      return;
+    }
+    await _load(existingSeq: seq);
+  }
+
+  /// 自动按优先级尝试最多 6 个候选源，命中第一个有书单的源立即展示。
+  Future<void> _autoFindWorkingSource({BookSource? startFrom}) async {
+    final seq = ++_loadSeq;
+    final candidates = <BookSource>[
+      ?startFrom,
+      for (final s in _sources)
+        if (startFrom == null || s.bookSourceUrl != startFrom.bookSourceUrl) s,
+    ].take(6).toList();
+    if (candidates.isEmpty) return;
+
+    setState(() {
+      _loading = true;
+      _error = null;
+      _books = const [];
+      _page = 1;
+      _hasMore = true;
+    });
+
+    BookSource? lastSource;
+    List<ExploreCategory> lastCats = const [];
+    String? lastError;
+
+    for (var i = 0; i < candidates.length; i++) {
+      if (!mounted || seq != _loadSeq) return;
+      final candidate = candidates[i];
+      lastSource = candidate;
+      setState(() {
+        _source = candidate;
+        _statusHint = '正在自动挑选可用发现源 (${i + 1}/${candidates.length})…';
+      });
+      final cats = await _resolveCatsFor(candidate);
+      if (!mounted || seq != _loadSeq) return;
+      if (cats.isEmpty) {
+        _healthMap[candidate.bookSourceUrl] = const _ExploreHealth(
+          ok: false,
+          error: '无有效分类',
+        );
+        lastError = '该书源未解析到有效分类';
+        continue;
+      }
+      lastCats = cats;
+      final result = await _repo.exploreSource(
+        candidate,
+        cats.first,
+        page: 1,
+        timeout: const Duration(seconds: 6),
+      );
+      if (!mounted || seq != _loadSeq) return;
+      final merged = _merge([result]);
+      if (result.error == null && merged.isNotEmpty) {
+        _healthMap[candidate.bookSourceUrl] = _ExploreHealth(
+          ok: true,
+          bookCount: merged.length,
+          elapsedMs: result.elapsedMs,
+        );
+        setState(() {
+          _loading = false;
+          _statusHint = null;
+          _error = null;
+          _source = candidate;
+          _categories = cats;
+          _category = cats.first;
+          _books = merged;
+          _sources = _sortedCapable();
+          _page = 1;
+          _hasMore = merged.length >= 5;
+        });
+        return;
+      }
+      final err = result.error ?? '未解析到书单';
+      lastError = err;
+      _healthMap[candidate.bookSourceUrl] = _ExploreHealth(
+        ok: false,
+        elapsedMs: result.elapsedMs,
+        error: err,
+      );
+    }
+
+    if (!mounted || seq != _loadSeq) return;
+    setState(() {
+      _loading = false;
+      _statusHint = null;
+      _source = lastSource;
+      _categories = lastCats;
+      _category = lastCats.isNotEmpty ? lastCats.first : null;
+      _sources = _sortedCapable();
+      _error =
+          '已自动尝试前 ${candidates.length} 个书源仍未拿到书单（$lastError），可点下方「一键筛选可用源」';
+    });
+  }
+
+  /// 一键跳到下一个非失效发现源。
+  void _nextSource() {
+    final pool = _displaySources;
+    if (pool.isEmpty) return;
+    final curUrl = _source?.bookSourceUrl;
+    final startIdx = curUrl == null
+        ? -1
+        : pool.indexWhere((s) => s.bookSourceUrl == curUrl);
+    for (var offset = 1; offset <= pool.length; offset++) {
+      final cand = pool[(startIdx + offset) % pool.length];
+      if (_healthMap[cand.bookSourceUrl]?.ok == false && pool.length > 1) {
+        continue;
+      }
+      unawaited(_selectSource(cand));
+      return;
+    }
+    unawaited(_selectSource(pool[(startIdx + 1) % pool.length]));
   }
 
   /// 切换分类。
   void _selectCategory(ExploreCategory c) {
-    if (_category?.title == c.title) return;
+    if (_category?.title == c.title && _category?.url == c.url) return;
     setState(() {
       _category = c;
       _books = const [];
       _error = null;
+      _statusHint = null;
+      _page = 1;
+      _hasMore = true;
     });
     _load();
   }
 
-  Future<void> _load() async {
-    final seq = ++_loadSeq;
+  Future<void> _load({int? existingSeq}) async {
+    final seq = existingSeq ?? ++_loadSeq;
     final source = _source;
     final category = _category;
-    if (source == null || category == null) return;
+    if (source == null || category == null) {
+      if (mounted && seq == _loadSeq) setState(() => _loading = false);
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
+      _statusHint = null;
+      _page = 1;
+      _hasMore = true;
     });
-    final result = await _repo.exploreSource(source, category);
+    final result = await _repo.exploreSource(source, category, page: 1);
     if (!mounted || seq != _loadSeq) return;
     final merged = _merge([result]);
+    final ok = result.error == null && merged.isNotEmpty;
+    _healthMap[source.bookSourceUrl] = _ExploreHealth(
+      ok: ok,
+      bookCount: merged.length,
+      elapsedMs: result.elapsedMs,
+      error: ok ? null : (result.error ?? '未解析到书单'),
+    );
     setState(() {
       _loading = false;
       _books = merged;
+      _hasMore = ok && merged.length >= 5;
+      _sources = _sortedCapable();
       if (result.error != null) {
         _error = '抓取失败：${result.error}';
       } else if (merged.isEmpty) {
         _error = '这个分类没有解析到书单（该源可能改版或规则不兼容）';
       }
     });
+  }
+
+  Future<void> _loadMore() async {
+    final source = _source;
+    final category = _category;
+    if (source == null || category == null || _loadingMore || !_hasMore) return;
+    final seq = _loadSeq;
+    final nextPage = _page + 1;
+    setState(() => _loadingMore = true);
+    final result = await _repo.exploreSource(source, category, page: nextPage);
+    if (!mounted || seq != _loadSeq) return;
+    if (result.error != null || result.books.isEmpty) {
+      setState(() {
+        _loadingMore = false;
+        _hasMore = false;
+      });
+      return;
+    }
+    final existingKeys = <String>{
+      for (final m in _books) '${m.title}::${m.author}'.toLowerCase(),
+    };
+    final incoming = _merge([result]);
+    final fresh = incoming
+        .where((m) => existingKeys.add('${m.title}::${m.author}'.toLowerCase()))
+        .toList();
+    setState(() {
+      _loadingMore = false;
+      _page = nextPage;
+      _books = [..._books, ...fresh];
+      _hasMore = fresh.isNotEmpty;
+    });
+  }
+
+  /// 并发检测全部发现源可用性（并发 16，单源超时 6s，可随时取消）。
+  Future<void> _probeDiscoverSources() async {
+    if (_probing) {
+      _stopProbe();
+      return;
+    }
+    final targets = List<BookSource>.of(_sources);
+    if (targets.isEmpty) return;
+
+    final group = 'discover_probe_${++_probeSeq}';
+    setState(() {
+      _probing = true;
+      _probeCancelled = false;
+      _probeDone = 0;
+      _probeTotal = targets.length;
+      _probeCancelGroup = group;
+    });
+
+    var next = 0;
+    const workerCount = 16;
+    final firstWorkingShown = _workingUrls.isNotEmpty;
+    var autoPickedOnce = firstWorkingShown;
+
+    Future<void> worker() async {
+      while (!_probeCancelled && mounted) {
+        final i = next++;
+        if (i >= targets.length) return;
+        final s = targets[i];
+        try {
+          final cats = await _resolveCatsFor(s);
+          if (_probeCancelled || !mounted) return;
+          if (cats.isEmpty) {
+            _healthMap[s.bookSourceUrl] = const _ExploreHealth(
+              ok: false,
+              error: '无有效分类',
+            );
+          } else {
+            final res = await _repo.exploreSource(
+              s,
+              cats.first,
+              page: 1,
+              timeout: const Duration(seconds: 6),
+              cancelGroup: group,
+            );
+            if (_probeCancelled || !mounted) return;
+            final merged = _merge([res]);
+            final ok = res.error == null && merged.isNotEmpty;
+            _healthMap[s.bookSourceUrl] = _ExploreHealth(
+              ok: ok,
+              bookCount: merged.length,
+              elapsedMs: res.elapsedMs,
+              error: ok ? null : (res.error ?? '未解析到书单'),
+            );
+            if (ok && !autoPickedOnce && _books.isEmpty && !_loading) {
+              autoPickedOnce = true;
+              setState(() {
+                _source = s;
+                _categories = cats;
+                _category = cats.first;
+                _books = merged;
+                _error = null;
+                _page = 1;
+                _hasMore = merged.length >= 5;
+              });
+            }
+          }
+        } catch (e) {
+          if (!_probeCancelled) {
+            _healthMap[s.bookSourceUrl] = _ExploreHealth(
+              ok: false,
+              error: '$e',
+            );
+          }
+        } finally {
+          if (mounted && !_probeCancelled) {
+            setState(() {
+              _probeDone++;
+              if (_probeDone % 5 == 0 || _probeDone == _probeTotal) {
+                _sources = _sortedCapable();
+              }
+            });
+          }
+        }
+      }
+    }
+
+    final n = targets.length < workerCount ? targets.length : workerCount;
+    await Future.wait(List.generate(n, (_) => worker()));
+    if (!mounted) return;
+    setState(() {
+      _probing = false;
+      _sources = _sortedCapable();
+      if (_workingUrls.isNotEmpty && _error != null) {
+        _onlyWorking = true;
+      }
+    });
+  }
+
+  void _stopProbe({bool notify = true}) {
+    _probeCancelled = true;
+    final group = _probeCancelGroup;
+    if (group.isNotEmpty) {
+      unawaited(LegadoNativeEngine.cancelGroup(group));
+    }
+    if (notify && mounted) {
+      setState(() {
+        _probing = false;
+        _sources = _sortedCapable();
+      });
+    }
+  }
+
+  void _disableFailedExploreSources() {
+    final failed = _failedUrls;
+    if (failed.isEmpty) return;
+    final changed = widget.sourceStore.setExploreEnabledAll(failed, false);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已关闭 $changed 个失效发现源（不影响搜书功能）')));
   }
 
   /// 多源结果 → 同名同作者合并。
@@ -231,7 +658,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 IconButton(
                   tooltip: '查找书源',
                   icon: const Icon(Icons.search),
-                  onPressed: _findSource,
+                  onPressed: _sources.isEmpty ? null : _openSourcePicker,
                 ),
                 IconButton(
                   onPressed: () => _reloadSources(),
@@ -255,6 +682,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   child: Column(
                     children: [
                       _buildSourceSelector(),
+                      if (_probing ||
+                          _workingUrls.isNotEmpty ||
+                          _failedUrls.length >= 2)
+                        _buildProbeBanner(),
                       if (_categories.isNotEmpty) _buildCategoryBar(),
                       const Divider(height: 1),
                       Expanded(child: _buildList()),
@@ -266,47 +697,227 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  Future<void> _findSource() async {
+  Future<void> _openSourcePicker() async {
+    final all = _sources;
+    final groups = <String>{};
+    for (final s in all) {
+      final raw = (s.bookSourceGroup ?? '').trim();
+      if (raw.isEmpty) continue;
+      for (final g in raw.split(RegExp(r'[,，;；\s]+'))) {
+        final t = g.trim();
+        if (t.isNotEmpty) groups.add(t);
+      }
+    }
+    final sortedGroups = groups.toList()..sort();
     var filter = '';
+    var selectedGroup = _onlyWorking && _workingUrls.isNotEmpty
+        ? '__working__'
+        : '__all__';
+
     final selected = await showModalBottomSheet<BookSource>(
       context: context,
       isScrollControlled: true,
+      showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => SizedBox(
-          height: MediaQuery.sizeOf(ctx).height * .75,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              children: [
-                TextField(
-                  autofocus: true,
-                  decoration: const InputDecoration(labelText: '按书源名称、分组或网址查找'),
-                  onChanged: (v) => update(() => filter = v.toLowerCase()),
-                ),
-                Expanded(
-                  child: ListView(
-                    children: [
-                      for (final s in _sources.where(
-                        (s) =>
-                            '${s.bookSourceName} ${s.bookSourceGroup} ${s.bookSourceUrl}'
-                                .toLowerCase()
-                                .contains(filter),
-                      ))
-                        ListTile(
-                          title: Text(s.bookSourceName),
-                          subtitle: Text(s.bookSourceUrl),
-                          onTap: () => Navigator.pop(ctx, s),
+        builder: (ctx, update) {
+          final scheme = Theme.of(ctx).colorScheme;
+          final working = _workingUrls;
+          final filtered = all.where((s) {
+            if (selectedGroup == '__working__' &&
+                !working.contains(s.bookSourceUrl)) {
+              return false;
+            }
+            if (selectedGroup != '__all__' && selectedGroup != '__working__') {
+              final g = s.bookSourceGroup ?? '';
+              if (!g.contains(selectedGroup)) return false;
+            }
+            if (filter.isEmpty) return true;
+            return '${s.bookSourceName} ${s.bookSourceGroup ?? ''} ${s.bookSourceUrl}'
+                .toLowerCase()
+                .contains(filter);
+          }).toList();
+
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(ctx).height * 0.78,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TextField(
+                      decoration: InputDecoration(
+                        hintText: '按书源名、分组或网址筛选（共 ${all.length} 个）',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                        isDense: true,
+                        filled: true,
+                        fillColor: scheme.surfaceContainerHighest.withValues(
+                          alpha: .55,
                         ),
-                    ],
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onChanged: (v) => update(() => filter = v.toLowerCase()),
+                    ),
                   ),
-                ),
-              ],
+                  SizedBox(
+                    height: 40,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      children: [
+                        ChoiceChip(
+                          label: Text('全部 (${all.length})'),
+                          selected: selectedGroup == '__all__',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              update(() => selectedGroup = '__all__'),
+                        ),
+                        const SizedBox(width: 6),
+                        ChoiceChip(
+                          label: Text('已验证可用 (${working.length})'),
+                          selected: selectedGroup == '__working__',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) =>
+                              update(() => selectedGroup = '__working__'),
+                        ),
+                        for (final g in sortedGroups.take(24)) ...[
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            label: Text(g),
+                            selected: selectedGroup == g,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => update(() => selectedGroup = g),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(child: Text('没有匹配的发现书源'))
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (ctx, idx) {
+                              final s = filtered[idx];
+                              final url = s.bookSourceUrl;
+                              final health = _healthMap[url];
+                              final pinned = widget.sourceStore.isPinned(url);
+                              final isCurrent = _source?.bookSourceUrl == url;
+                              return ListTile(
+                                selected: isCurrent,
+                                dense: true,
+                                title: Row(
+                                  children: [
+                                    if (pinned) ...[
+                                      Icon(
+                                        Icons.push_pin_rounded,
+                                        size: 13,
+                                        color: scheme.primary,
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        s.bookSourceName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    if (health != null)
+                                      _healthBadge(ctx, health)
+                                    else if (OnlineRepo.hasJsExplore(s) &&
+                                        !_catCache.containsKey(url))
+                                      _miniChip(
+                                        ctx,
+                                        'JS',
+                                        scheme.tertiaryContainer,
+                                        scheme.onTertiaryContainer,
+                                      ),
+                                  ],
+                                ),
+                                subtitle: Text(
+                                  [
+                                    if ((s.bookSourceGroup ?? '')
+                                        .trim()
+                                        .isNotEmpty)
+                                      s.bookSourceGroup!.trim(),
+                                    s.bookSourceUrl,
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                trailing: IconButton(
+                                  tooltip: pinned ? '取消置顶' : '置顶该书源',
+                                  icon: Icon(
+                                    pinned
+                                        ? Icons.push_pin_rounded
+                                        : Icons.push_pin_outlined,
+                                    size: 18,
+                                    color: pinned
+                                        ? scheme.primary
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                  onPressed: () {
+                                    widget.sourceStore.togglePinned(url);
+                                    update(() {});
+                                  },
+                                ),
+                                onTap: () => Navigator.pop(ctx, s),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
-    if (selected != null && mounted) _selectSource(selected);
+    if (selected != null && mounted) {
+      unawaited(_selectSource(selected));
+    }
+  }
+
+  Widget _healthBadge(BuildContext context, _ExploreHealth h) {
+    final scheme = Theme.of(context).colorScheme;
+    if (h.ok) {
+      return _miniChip(
+        context,
+        '可用 · ${h.bookCount}本 · ${h.elapsedMs}ms',
+        Colors.green.withValues(alpha: .15),
+        Colors.green.shade800,
+      );
+    }
+    return _miniChip(
+      context,
+      '失效',
+      scheme.errorContainer.withValues(alpha: .8),
+      scheme.onErrorContainer,
+    );
+  }
+
+  Widget _miniChip(BuildContext context, String text, Color bg, Color fg) {
+    return Container(
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: fg),
+      ),
+    );
   }
 
   /// 空状态：没有任何书源支持发现页。
@@ -323,13 +934,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
         icon: Icons.explore_outlined,
         title: '没有可用的发现页书源',
         subtitle:
-            '共启用 ${s?.total ?? 0} 个书源，其中没有一个能被静态解析\n'
-            '${js > 0 ? '（另有 $js 个书源使用 JS 脚本生成分类，暂不支持）\n' : ''}'
+            '共启用 ${s?.total ?? 0} 个书源，其中没有一个开启了有效的发现规则\n'
+            '${js > 0 ? '（另有 $js 个书源使用 JS 脚本生成分类，需在 Android 端运行）\n' : ''}'
             '\n'
-            '发现页需要书源里的 exploreUrl 是「行格式」或「JSON 数组」：\n'
-            '· 行格式：玄幻::https://站点/list/{{page}}.html\n'
-            '· JSON：[{"title":"玄幻","url":"https://..."}]\n'
-            '\n'
+            '发现页支持行格式（:: 或 && 分隔）、JSON 数组及 JS 动态分类；\n'
             '可贴入小说网站链接用 AI 一键生成，或在「书源管理」导入规则',
         bottomClearance: bottomClearance,
         actions: [
@@ -360,64 +968,153 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  /// 书源选择行。
+  /// 现代化书源选择器栏（替代千源卡顿的 DropdownButton）。
   Widget _buildSourceSelector() {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+    final cur = _source;
+    final health = cur == null ? null : _healthMap[cur.bookSourceUrl];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
       child: Row(
         children: [
-          Icon(Icons.source_rounded, size: 18, color: scheme.primary),
-          const SizedBox(width: 8),
           Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<BookSource>(
-                value: _source,
-                isExpanded: true,
-                isDense: true,
-                items: [
-                  for (final s in _sources)
-                    DropdownMenuItem(
-                      value: s,
+            child: InkWell(
+              onTap: _openSourcePicker,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: .55),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.source_rounded, size: 17, color: scheme.primary),
+                    const SizedBox(width: 6),
+                    Expanded(
                       child: Text(
-                        s.bookSourceName,
+                        cur?.bookSourceName ?? '选择发现书源',
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 14),
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                ],
-                onChanged: (v) {
-                  if (v != null) _selectSource(v);
-                },
+                    if (health != null) _healthBadge(context, health),
+                    if (cur != null &&
+                        health == null &&
+                        OnlineRepo.hasJsExplore(cur) &&
+                        !_catCache.containsKey(cur.bookSourceUrl))
+                      _miniChip(
+                        context,
+                        'JS',
+                        scheme.tertiaryContainer,
+                        scheme.onTertiaryContainer,
+                      ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 19,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          Text(
-            '${_sources.length} 个可用',
-            style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 4),
+          IconButton(
+            tooltip: '换下一个源',
+            visualDensity: VisualDensity.compact,
+            onPressed: _sources.length > 1 ? _nextSource : null,
+            icon: const Icon(Icons.skip_next_rounded, size: 21),
           ),
-          // 用户反馈「希望能支持 js 格式的书源」：JS 引擎暂未内置，
-          // 这里明确告诉用户有多少个源因此用不了，避免以为是导入失败。
-          if ((_stats?.jsOnly ?? 0) > 0) ...[
-            const SizedBox(width: 6),
-            Tooltip(
-              message: '这些书源的发现地址是 JS 脚本（@js / <js>），当前版本还不支持执行',
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: scheme.tertiaryContainer.withValues(alpha: .7),
-                  borderRadius: BorderRadius.circular(6),
-                ),
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: _probeDiscoverSources,
+            icon: Icon(
+              _probing ? Icons.stop_circle_outlined : Icons.fact_check_outlined,
+              size: 17,
+            ),
+            label: Text(
+              _probing ? '停止' : '筛选可用',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 检测进度与「仅看可用 / 一键关闭失效发现源」提示条。
+  Widget _buildProbeBanner() {
+    final scheme = Theme.of(context).colorScheme;
+    final okCount = _workingUrls.length;
+    final failCount = _failedUrls.length;
+    final progress = _probeTotal > 0 ? _probeDone / _probeTotal : null;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer.withValues(alpha: .42),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
                 child: Text(
-                  'JS 源 ${_stats!.jsOnly}',
+                  _probing
+                      ? '正在检测发现源 $_probeDone/$_probeTotal · 可用 $okCount · 失效 $failCount'
+                      : '已检测：可用 $okCount · 失效 $failCount',
                   style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: scheme.onTertiaryContainer,
+                    fontSize: 11.5,
+                    color: scheme.onSecondaryContainer,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
+              if (okCount > 0)
+                FilterChip(
+                  label: const Text('仅看可用', style: TextStyle(fontSize: 11)),
+                  selected: _onlyWorking,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onSelected: (v) => setState(() => _onlyWorking = v),
+                ),
+              if (!_probing && failCount > 0) ...[
+                const SizedBox(width: 6),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _disableFailedExploreSources,
+                  child: Text(
+                    '关闭 $failCount 个失效',
+                    style: TextStyle(fontSize: 11, color: scheme.error),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (_probing) ...[
+            const SizedBox(height: 4),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(value: progress, minHeight: 3),
             ),
           ],
         ],
@@ -438,7 +1135,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           final c = _categories[i];
           return ChoiceChip(
             label: Text(c.title),
-            selected: _category?.title == c.title,
+            selected: _category?.title == c.title && _category?.url == c.url,
             onSelected: (_) => _selectCategory(c),
             visualDensity: VisualDensity.compact,
           );
@@ -448,7 +1145,26 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   Widget _buildList() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            if (_statusHint != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _statusHint!,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
     final shortLandscape = SakuraLayout.isShortLandscape(context);
     final bottomClearance =
         MediaQuery.paddingOf(context).bottom + (shortLandscape ? 84 : 104);
@@ -460,10 +1176,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
         subtitle: error,
         bottomClearance: bottomClearance,
         actions: [
+          FilledButton.icon(
+            onPressed: _probeDiscoverSources,
+            icon: Icon(
+              _probing ? Icons.stop_circle_outlined : Icons.fact_check_outlined,
+              size: 18,
+            ),
+            label: Text(_probing ? '停止筛选' : '一键筛选可用源'),
+          ),
+          if (_sources.length > 1)
+            OutlinedButton.icon(
+              onPressed: _nextSource,
+              icon: const Icon(Icons.skip_next_rounded, size: 18),
+              label: const Text('换下一个源'),
+            ),
           OutlinedButton.icon(
-            onPressed: _findSource,
+            onPressed: _openSourcePicker,
             icon: const Icon(Icons.search_rounded, size: 18),
-            label: const Text('查找书源'),
+            label: const Text('切换书源'),
           ),
           OutlinedButton.icon(
             onPressed: _load,
@@ -475,25 +1205,51 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     final isWide = SakuraLayout.isWide(context);
     final bottomPad = MediaQuery.paddingOf(context).bottom + 100;
+    final showFooter = _hasMore || _loadingMore;
+    final itemCount = _books.length + (showFooter ? 1 : 0);
+
+    Widget buildFooter() => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Center(
+        child: _loadingMore
+            ? const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              )
+            : TextButton.icon(
+                onPressed: _loadMore,
+                icon: const Icon(Icons.expand_more_rounded, size: 18),
+                label: Text('加载第 ${_page + 1} 页'),
+              ),
+      ),
+    );
+
     return RefreshIndicator(
       onRefresh: _load,
       child: isWide
           ? GridView.builder(
+              controller: _scrollController,
               padding: EdgeInsets.fromLTRB(12, 8, 12, bottomPad),
-              itemCount: _books.length,
+              itemCount: itemCount,
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 2,
                 mainAxisSpacing: 8,
                 crossAxisSpacing: 12,
                 mainAxisExtent: 92,
               ),
-              itemBuilder: (context, i) => _buildTile(context, _books[i]),
+              itemBuilder: (context, i) => i >= _books.length
+                  ? buildFooter()
+                  : _buildTile(context, _books[i]),
             )
           : ListView.separated(
+              controller: _scrollController,
               padding: EdgeInsets.fromLTRB(12, 8, 12, bottomPad),
-              itemCount: _books.length,
+              itemCount: itemCount,
               separatorBuilder: (_, _) => const SizedBox(height: 6),
-              itemBuilder: (context, i) => _buildTile(context, _books[i]),
+              itemBuilder: (context, i) => i >= _books.length
+                  ? buildFooter()
+                  : _buildTile(context, _books[i]),
             ),
     );
   }

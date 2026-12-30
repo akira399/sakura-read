@@ -10,11 +10,10 @@ import '../platform/native_bridge.dart';
 import 'source/source_manager_page.dart';
 import 'widgets/cute.dart';
 
-/// 「从『阅读』导入书架」页：读 legado 备份 json → 按书名在本地书源重新匹配 → 入架。
+/// 「从『阅读』导入书架」页：读 legado 备份 json/zip → 秒速以空壳书加入书架。
 ///
-/// legado 的备份里只有书目和进度（没有正文），所以导入的本质是「照着清单
-/// 在本机书源里重搜一遍」。这一步要联网、还挺慢，页面用进度条和当前书名
-/// 让用户知道它在动，而不是卡死。
+/// 导入阶段零联网请求，几秒内即可完成整份书架清单与阅读进度的写入；
+/// 用户想看哪本书时，点开它会自动触发换源搜索并续读原进度。
 class LegadoImportPage extends StatefulWidget {
   const LegadoImportPage({
     super.key,
@@ -68,7 +67,7 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
 
   @override
   Widget build(BuildContext context) {
-    final canStart = !_running && !_sourceEmpty;
+    final canStart = !_running;
     return Scaffold(
       appBar: AppBar(title: const Text('从『阅读』导入书架'), centerTitle: true),
       body: ListView(
@@ -108,11 +107,11 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
           ),
           const SizedBox(height: 6),
           Text('① 先在「阅读」里导出书架 JSON 或含 bookshelf.json 的备份 ZIP。', style: body),
-          Text('② 点下方按钮直接从文件管理器选择，或填入路径后点「开始导入」。', style: body),
-          Text('③ 书源匹配时直接极速绑定地址与进度，未命中时再并发搜书重匹配。', style: body),
+          Text('② 点下方按钮选择文件，或填入路径后点「开始导入」。', style: body),
+          Text('③ 秒速解析书名、作者与阅读进度，先以空壳书加入书架，不再逐本联网搜索。', style: body),
           const SizedBox(height: 4),
           Text(
-            '正文不会复制过来，导入后需要联网读；个别搜不到的书会列在失败里，不影响其它书。',
+            '④ 想看哪本书，在书架点开它就会自动开始换源搜索，选好书源即可续读原进度～',
             style: body.copyWith(fontSize: 11.5),
           ),
         ],
@@ -171,8 +170,8 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
           if (_sourceEmpty) ...[
             const SizedBox(height: 2),
             Text(
-              '还没有导入书源，先去『书源管理』导入',
-              style: TextStyle(fontSize: 12, color: scheme.error),
+              '当前尚未导入书源：仍可秒速导入书架清单，稍后在『书源管理』导入书源即可点开自动换源',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 2),
             TextButton.icon(
@@ -239,7 +238,7 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
           ],
           const SizedBox(height: 6),
           Text(
-            '要联网搜书 + 抓目录，一本一本慢慢来～',
+            '秒速写入本地书架，不需要联网匹配～',
             style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
           ),
         ],
@@ -292,7 +291,7 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                '全都安排好了，去书架看看吧～',
+                '已秒速加入书架！点开任意导入的书即可自动换源搜索～',
                 style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
               ),
             )
@@ -378,7 +377,7 @@ class _LegadoImportPageState extends State<LegadoImportPage> {
     await for (final entity in dir.list(followLinks: false)) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last.toLowerCase();
-      if (!name.endsWith('.json')) continue;
+      if (!name.endsWith('.json') && !name.endsWith('.zip')) continue;
       if (!name.contains('legado') && !name.contains('backup')) continue;
       candidates.add(entity);
     }

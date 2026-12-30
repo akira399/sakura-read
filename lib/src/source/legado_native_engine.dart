@@ -111,11 +111,15 @@ class LegadoNativeEngine {
     BookSource source,
     String exploreUrl, {
     int page = 1,
+    int timeoutMs = 12000,
+    String cancelGroup = '',
   }) async {
     final raw = await _invokeJson('explore', {
       'sourceJson': jsonEncode(source.toJson()),
       'exploreUrl': exploreUrl,
       'page': page,
+      'timeoutMs': timeoutMs,
+      if (cancelGroup.isNotEmpty) 'cancelGroup': cancelGroup,
     });
     if (raw == null || raw.isEmpty) return null;
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
@@ -173,6 +177,7 @@ class LegadoNativeEngine {
       kind: nonEmpty(decoded['kind']),
       lastChapter: nonEmpty(decoded['lastChapter']),
       updateTime: nonEmpty(decoded['updateTime']),
+      tocUrl: nonEmpty(decoded['tocUrl']),
       chapters: chapters,
       statusCode: statusCode,
     );

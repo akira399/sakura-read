@@ -570,6 +570,26 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
     return changed;
   }
 
+  /// 批量开关发现页启用状态（不影响搜书可用性）。返回实际变更的数量。
+  int setExploreEnabledAll(Iterable<String> urls, bool value) {
+    final targets = urls.toSet();
+    if (targets.isEmpty) return 0;
+    var changed = 0;
+    for (var i = 0; i < _sources.length; i++) {
+      final s = _sources[i];
+      if (!targets.contains(s.bookSourceUrl) || s.enabledExplore == value) {
+        continue;
+      }
+      _sources[i] = s.copyWith(enabledExplore: value);
+      changed++;
+    }
+    if (changed > 0) {
+      _saveSoon();
+      notifyListeners();
+    }
+    return changed;
+  }
+
   /// 批量删除（书源管理「批量管理」用）。返回实际删除的数量。
   int removeMany(Iterable<String> urls) {
     final targets = urls.toSet();

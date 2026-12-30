@@ -605,6 +605,111 @@ class SakuraDatabase {
     });
   }
 
+  /// 批量插入或更新书籍（单事务提交），适合备份极速导入空壳书。
+  Future<void> upsertBooksBatch(
+    List<Book> books, {
+    bool replaceChapters = false,
+  }) async {
+    if (books.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    const sql = '''
+        INSERT INTO books (
+          id, title, author, format, path, source_url, cover_path,
+          generated_cover, intro, total_chars, chapter_index, char_offset,
+          added_at, last_read_at, finished, book_group, pinned,
+          origin_name, toc_url, latest_chapter_title, unread_count, book_type,
+          toc_regex, charset, use_replace, del_same_title, re_segment,
+          reverse_content, manga_mode, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          author = excluded.author,
+          format = excluded.format,
+          path = excluded.path,
+          source_url = excluded.source_url,
+          cover_path = excluded.cover_path,
+          generated_cover = excluded.generated_cover,
+          intro = excluded.intro,
+          total_chars = excluded.total_chars,
+          chapter_index = excluded.chapter_index,
+          char_offset = excluded.char_offset,
+          added_at = excluded.added_at,
+          last_read_at = excluded.last_read_at,
+          finished = excluded.finished,
+          book_group = excluded.book_group,
+          pinned = excluded.pinned,
+          origin_name = excluded.origin_name,
+          toc_url = excluded.toc_url,
+          latest_chapter_title = excluded.latest_chapter_title,
+          unread_count = excluded.unread_count,
+          book_type = excluded.book_type,
+          toc_regex = excluded.toc_regex,
+          charset = excluded.charset,
+          use_replace = excluded.use_replace,
+          del_same_title = excluded.del_same_title,
+          re_segment = excluded.re_segment,
+          reverse_content = excluded.reverse_content,
+          manga_mode = excluded.manga_mode,
+          updated_at = excluded.updated_at
+        ''';
+    await _db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final book in books) {
+        batch.rawInsert(sql, [
+          book.id,
+          book.title,
+          book.author,
+          book.format.name,
+          book.path,
+          book.sourceUrl,
+          book.coverPath,
+          book.generatedCover ? 1 : 0,
+          book.intro,
+          book.totalChars,
+          book.chapterIndex,
+          book.charOffset,
+          book.addedAt,
+          book.lastReadAt,
+          book.finished ? 1 : 0,
+          book.group,
+          book.pinned ? 1 : 0,
+          book.originName,
+          book.tocUrl,
+          book.latestChapterTitle,
+          book.unreadCount,
+          book.bookType,
+          book.tocRegex,
+          book.charset,
+          book.useReplace ? 1 : 0,
+          book.delSameTitle ? 1 : 0,
+          book.reSegment ? 1 : 0,
+          book.reverseContent ? 1 : 0,
+          book.mangaMode ? 1 : 0,
+          now,
+        ]);
+      }
+      if (replaceChapters) {
+        for (final book in books) {
+          if (book.chapters.isEmpty) continue;
+          batch.delete('chapters', where: 'book_id = ?', whereArgs: [book.id]);
+          for (var i = 0; i < book.chapters.length; i++) {
+            final ch = book.chapters[i];
+            batch.insert('chapters', {
+              'book_id': book.id,
+              'idx': i,
+              'title': ch.title,
+              'start_offset': ch.start,
+              'end_offset': ch.end,
+              'href': ch.href,
+              'char_count': ch.charCount,
+            });
+          }
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
   /// 仅更新单本书的阅读进度，不重写章节目录。
   Future<void> updateBookProgress({
     required String id,

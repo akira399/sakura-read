@@ -1037,24 +1037,28 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         floatingGlassDock = true;
         shelfSakuraPetals = true;
         silkBookmarkAndStamp = true;
+        gyroHaloEnabled = true;
       case VisualStylePreset.liquidGlass:
         shelfPlankStyle = ShelfPlankStyle.minimal;
         ambientCoverAura = true;
         floatingGlassDock = true;
         shelfSakuraPetals = false;
         silkBookmarkAndStamp = false;
+        gyroHaloEnabled = true;
       case VisualStylePreset.kyotoWashi:
         shelfPlankStyle = ShelfPlankStyle.warmWood;
         ambientCoverAura = true;
         floatingGlassDock = false;
         shelfSakuraPetals = true;
         silkBookmarkAndStamp = true;
+        gyroHaloEnabled = true;
       case VisualStylePreset.animePop:
         shelfPlankStyle = ShelfPlankStyle.obiBand;
         ambientCoverAura = false;
         floatingGlassDock = true;
         shelfSakuraPetals = false;
         silkBookmarkAndStamp = false;
+        gyroHaloEnabled = true;
       case VisualStylePreset.pureMinimal:
         accentIndex = SakuraAccents.all.indexOf(SakuraAccents.ink);
         shelfPlankStyle = ShelfPlankStyle.minimal;

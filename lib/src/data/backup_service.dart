@@ -854,7 +854,8 @@ class BackupService {
               ? BookFormat.pdf
               : BookFormat.txt)
         : BookFormat.online;
-    final total = (m['totalChapterNum'] as num?)?.toInt() ?? 0;
+    final durTitle = (m['durChapterTitle'] ?? '').toString().trim();
+    final latestTitle = (m['latestChapterTitle'] ?? '').toString().trim();
     return Book(
       id: Book.newId(),
       title: name,
@@ -868,8 +869,8 @@ class BackupService {
       chapterIndex: (m['durChapterIndex'] as num?)?.toInt() ?? 0,
       charOffset: (m['durChapterPos'] as num?)?.toInt() ?? 0,
       lastReadAt: (m['durChapterTime'] as num?)?.toInt() ?? 0,
-      storedChapterCount: total,
-      latestChapterTitle: (m['latestChapterTitle'] ?? '').toString().trim(),
+      storedChapterCount: 0,
+      latestChapterTitle: latestTitle.isNotEmpty ? latestTitle : durTitle,
       bookType: (m['type'] as num?)?.toInt() ?? 0,
       mangaMode: ((m['type'] as num?)?.toInt() ?? 0) == 2,
     );

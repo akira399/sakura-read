@@ -1,11 +1,9 @@
 import 'legacy_shelf.dart' show parseLegacyShelf;
 
-// 「阅读」(legado) 备份导入：解析备份 → 在本地书源里重新匹配 → 抓目录 → 入架。
+// 「阅读」(legado) 备份导入：解析备份 → 秒速以空壳书加入书架。
 //
-// 为什么按书名重新匹配，而不是直接复用备份里的 bookUrl / origin？
-// legado 备份里的地址指向的是**导出那台手机**上的书源实例（同一个源可能换了
-// 域名、或者用户在本 App 里根本没导入那个源），直接复用大概率抓不到正文。
-// 所以这里只把备份当「书目清单 + 阅读进度」，书和目录都从本机已有书源重新取。
+// 不在导入阶段逐本联网搜索书源（书源成百上千时会导致整批导入卡死数十分钟）。
+// 仅保存书目元数据与阅读进度；用户点开任意空壳书时会自动触发换源搜索并续读原进度。
 //
 // 这个文件刻意不依赖 BuildContext：解析、匹配、导入都是可单测的纯逻辑，
 // 页面只负责收集路径、展示进度和结果。
@@ -13,10 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../source/legado_native_engine.dart';
-import '../source/models.dart';
-import '../source/online_book_service.dart';
-import '../source/online_repo.dart';
+import '../source/online_repo.dart' show normalizeSearchText;
 import '../source/source_store.dart';
 import 'book_store.dart';
 import 'models.dart';
@@ -33,6 +28,11 @@ class LegadoBook {
     this.durChapterTitle = '',
     this.intro = '',
     this.coverUrl = '',
+    this.latestChapterTitle = '',
+    this.durChapterPos = 0,
+    this.durChapterTime = 0,
+    this.bookType = 0,
+    this.tocUrl = '',
   });
 
   final String name;
@@ -52,6 +52,11 @@ class LegadoBook {
   final String durChapterTitle;
   final String intro;
   final String coverUrl;
+  final String latestChapterTitle;
+  final int durChapterPos;
+  final int durChapterTime;
+  final int bookType;
+  final String tocUrl;
 
   @override
   String toString() => 'LegadoBook($name / $author)';
@@ -149,6 +154,11 @@ class LegadoImporter {
           durChapterTitle: _textOf(raw['durChapterTitle']),
           intro: _textOf(raw['intro']),
           coverUrl: _textOf(raw['coverUrl']),
+          latestChapterTitle: _textOf(raw['latestChapterTitle']),
+          durChapterPos: _intOf(raw['durChapterPos']),
+          durChapterTime: _intOf(raw['durChapterTime']),
+          bookType: _intOf(raw['type']),
+          tocUrl: _textOf(raw['tocUrl']),
         ),
       );
     }
@@ -234,248 +244,89 @@ class LegadoImporter {
     }
   }
 
-  /// 把这批书导入书架。
+  /// 秒速把这批书作为空壳书写入书架（零联网请求）。
   ///
-  /// 每本独立 try/catch：一本书失败不影响后面的书，失败原因收集到
-  /// [LegadoImportResult.failures]。`onProgress` 每处理完一本回调一次
-  /// （成功、跳过、失败都算），页面据此更新进度条。
+  /// 按归一化书名与书页地址去重；保留作者、简介、来源名与阅读进度，
+  /// 用户点开书籍时再自动触发换源搜索并绑定目录。
   Future<LegadoImportResult> importBooks({
     required List<LegadoBook> books,
     required BookStore shelf,
-    required SourceStore sources,
+    SourceStore? sources,
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final total = books.length;
     if (total == 0) return const LegadoImportResult();
 
-    // 并发别开太大：导入是一次性的批量活，宁可慢一点也别把书源站点打挂。
-    final repo = OnlineRepo(store: sources, concurrency: 4);
-    final service = OnlineBookService();
-
-    // 书架现有书名的快照；每导完一本就补进去，备份里重复的书也能跳过。
     final knownNames = <String>{
       for (final book in shelf.books) normalizeSearchText(book.title),
+    };
+    final knownPaths = <String>{
+      for (final book in shelf.books)
+        if (book.format == BookFormat.online) book.path,
     };
 
     var imported = 0;
     var skipped = 0;
-    var failed = 0;
     var doneCount = 0;
-    final failures = <String>[];
+    final toAdd = <Book>[];
 
-    final enabledSources = sources.enabled;
-    BookSource? matchOriginSource(String origin) {
-      final clean = origin.trim();
-      if (clean.isEmpty) return null;
-      for (final s in enabledSources) {
-        if (s.bookSourceUrl == clean) return s;
-      }
-      final host = Uri.tryParse(clean)?.host.toLowerCase() ?? '';
-      if (host.isEmpty) return null;
-      for (final s in enabledSources) {
-        if ((Uri.tryParse(s.bookSourceUrl)?.host.toLowerCase() ?? '') == host) {
-          return s;
-        }
-      }
-      return null;
-    }
-
-    var cursor = 0;
-    Future<void> processOne(LegadoBook target) async {
+    for (final target in books) {
       final key = normalizeSearchText(target.name);
-      try {
-        if (knownNames.contains(key)) {
-          skipped++;
-        } else {
-          // 快速通道：备份里的 origin + bookUrl 在本机书源中有匹配时，免去全量搜书直接绑定
-          final directSource = target.bookUrl.isNotEmpty
-              ? matchOriginSource(target.origin)
-              : null;
-          _Candidate? candidate;
-          if (directSource != null) {
-            candidate = (
-              source: directSource,
-              book: SearchBook(
-                name: target.name,
-                author: target.author,
-                bookUrl: target.bookUrl,
-                intro: target.intro,
-                coverUrl: target.coverUrl,
-              ),
-              bookUrl: target.bookUrl,
-            );
-          } else {
-            candidate = await _bestCandidate(repo, target);
-          }
-
-          if (candidate == null) {
-            failed++;
-            failures.add('《${target.name}》：书源里没搜到对得上的书');
-          } else if (shelf.onlineByPath(candidate.bookUrl) != null) {
-            skipped++;
-          } else {
-            var chapters = <ChapterRef>[];
-            String? infoAuthor;
-            String? infoIntro;
-            String? infoCover;
-            try {
-              final info = await service.fetchInfo(
-                candidate.source,
-                candidate.bookUrl,
-              );
-              chapters = info.chapters;
-              infoAuthor = info.author;
-              infoIntro = info.intro;
-              infoCover = info.coverUrl;
-            } catch (_) {
-              if (directSource == null) rethrow;
-            }
-
-            if (chapters.isEmpty && directSource != null) {
-              // 直接绑定先入架，打开时自动拉取最新目录，避免整批导入超时卡顿
-              final bookId = Book.newId();
-              shelf.addOnline(
-                Book(
-                  id: bookId,
-                  title: target.name,
-                  author: target.author,
-                  format: BookFormat.online,
-                  path: candidate.bookUrl,
-                  sourceUrl: candidate.source.bookSourceUrl,
-                  originName: target.originName,
-                  chapters: const [],
-                  chapterIndex: target.durChapterIndex < 0
-                      ? 0
-                      : target.durChapterIndex,
-                  intro: target.intro,
-                  coverPath: null,
-                  generatedCover: true,
-                ),
-              );
-              knownNames.add(key);
-              imported++;
-            } else if (chapters.isEmpty) {
-              failed++;
-              failures.add('《${target.name}》：目录是空的，可能这个书源规则失效了');
-            } else {
-              final chapterIndex = target.durChapterIndex.clamp(
-                0,
-                chapters.length - 1,
-              );
-              final bookId = Book.newId();
-              final coverUrl = _firstNonEmpty(
-                infoCover,
-                candidate.book.coverUrl,
-                target.coverUrl,
-              );
-              shelf.addOnline(
-                Book(
-                  id: bookId,
-                  title: target.name,
-                  author: _firstNonEmpty(
-                    infoAuthor,
-                    candidate.book.author,
-                    target.author,
-                  ),
-                  format: BookFormat.online,
-                  path: candidate.bookUrl,
-                  sourceUrl: candidate.source.bookSourceUrl,
-                  originName: target.originName,
-                  chapters: chapters,
-                  chapterIndex: chapterIndex,
-                  intro: _firstNonEmpty(
-                    infoIntro,
-                    candidate.book.intro,
-                    target.intro,
-                  ),
-                  coverPath: null,
-                  generatedCover: true,
-                ),
-              );
-              if (coverUrl.isNotEmpty) {
-                unawaited(
-                  () async {
-                    final saved = await shelf.downloadOnlineCover(
-                      coverUrl,
-                      bookId,
-                      refererUrl: candidate!.bookUrl,
-                    );
-                    if (saved != null &&
-                        shelf.byId(bookId)?.coverPath == null) {
-                      await shelf.updateCover(
-                        bookId,
-                        coverPath: saved,
-                        generatedCover: false,
-                      );
-                    }
-                  }().catchError((Object _) {}),
-                );
-              }
-              knownNames.add(key);
-              imported++;
-            }
-          }
-        }
-      } catch (e) {
-        failed++;
-        failures.add('《${target.name}》：${_errorText(e)}');
-      } finally {
-        doneCount++;
-        onProgress?.call(doneCount, total, target.name);
+      final rawUrl = target.bookUrl.trim();
+      final path = rawUrl.isNotEmpty
+          ? rawUrl
+          : 'shell://${Uri.encodeComponent(target.name)}/${Uri.encodeComponent(target.author)}';
+      if (knownNames.contains(key) || knownPaths.contains(path)) {
+        skipped++;
+      } else {
+        final chapterHint = target.durChapterTitle.isNotEmpty
+            ? target.durChapterTitle
+            : target.latestChapterTitle;
+        toAdd.add(
+          Book(
+            id: Book.newId(),
+            title: target.name,
+            author: target.author,
+            format: BookFormat.online,
+            path: path,
+            sourceUrl: null,
+            originName: target.originName,
+            tocUrl: target.tocUrl,
+            chapters: const [],
+            storedChapterCount: 0,
+            chapterIndex: target.durChapterIndex < 0
+                ? 0
+                : target.durChapterIndex,
+            charOffset: target.durChapterPos < 0 ? 0 : target.durChapterPos,
+            lastReadAt: target.durChapterTime > 0 ? target.durChapterTime : 0,
+            intro: target.intro,
+            latestChapterTitle: chapterHint,
+            bookType: target.bookType,
+            mangaMode: target.bookType == 2,
+            coverPath: null,
+            generatedCover: true,
+          ),
+        );
+        knownNames.add(key);
+        knownPaths.add(path);
+        imported++;
       }
+      doneCount++;
+      onProgress?.call(doneCount, total, target.name);
     }
 
-    final workerCount = total < 4 ? total : 4;
-    await LegadoNativeEngine.runWithToastsSuppressed(
-      () => Future.wait(
-        List.generate(workerCount, (_) async {
-          while (true) {
-            final idx = cursor++;
-            if (idx >= total) break;
-            await processOne(books[idx]);
-          }
-        }),
-      ),
-    );
+    if (toAdd.isNotEmpty) {
+      await shelf.addOnlineBatch(toAdd);
+    }
 
     return LegadoImportResult(
       imported: imported,
       skipped: skipped,
-      failed: failed,
-      failures: failures,
+      failed: 0,
+      failures: const [],
     );
   }
-
-  /// 搜一遍所有启用的书源，挑分数最高的候选；不够 [matchThreshold] 返回 null。
-  static Future<_Candidate?> _bestCandidate(
-    OnlineRepo repo,
-    LegadoBook target,
-  ) async {
-    final results = await repo.searchAll(target.name);
-    _Candidate? best;
-    var bestScore = 0;
-    for (final result in results) {
-      for (final book in result.books) {
-        final bookUrl = (book.bookUrl ?? '').trim();
-        // 没有正文地址的候选抓不了目录，直接跳过。
-        if (bookUrl.isEmpty) continue;
-        final score = matchScore(
-          target,
-          name: book.name ?? '',
-          author: book.author ?? '',
-        );
-        if (score > bestScore) {
-          bestScore = score;
-          best = (source: result.source, book: book, bookUrl: bookUrl);
-        }
-      }
-    }
-    return bestScore >= matchThreshold ? best : null;
-  }
 }
-
-/// 匹配到的候选：记下它来自哪个书源，后面还要用这个源抓目录。
-typedef _Candidate = ({BookSource source, SearchBook book, String bookUrl});
 
 /// 宽松取字符串：备份里字段类型经常不对（数字、null、对象都有），不能直接 as。
 String _textOf(Object? value) {
@@ -493,22 +344,4 @@ int _intOf(Object? value) {
     return int.tryParse(text) ?? double.tryParse(text)?.toInt() ?? 0;
   }
   return 0;
-}
-
-/// 依次取第一个非空字符串；用于「源站信息优先，备份信息兜底」。
-String _firstNonEmpty(String? first, String? second, String fallback) {
-  for (final value in [first, second]) {
-    final text = (value ?? '').trim();
-    if (text.isNotEmpty) return text;
-  }
-  return fallback.trim();
-}
-
-/// 把异常压成一行给用户看的短文案（抓取引擎的报错常带整页 HTML）。
-String _errorText(Object error) {
-  var text = error.toString().trim();
-  const prefix = 'Exception: ';
-  if (text.startsWith(prefix)) text = text.substring(prefix.length).trim();
-  if (text.isEmpty) text = '未知错误';
-  return text.length <= 80 ? text : '${text.substring(0, 80)}…';
 }

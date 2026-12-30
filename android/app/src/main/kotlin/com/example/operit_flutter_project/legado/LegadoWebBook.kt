@@ -1,10 +1,13 @@
 package com.example.operit_flutter_project.legado
 
 import com.google.gson.Gson
+import com.google.gson.JsonParser
+import com.google.gson.stream.JsonReader
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.io.StringReader
 import java.util.ArrayDeque
 
 /**
@@ -445,12 +448,20 @@ object LegadoWebBook {
         val raw = source.optString("exploreUrl", "").trim()
         if (raw.isEmpty()) return "[]"
         val evaluated = if (raw.contains("@js:", true) || raw.contains("<js>", true)) {
-            val segments = LegadoRuleAnalyzer.splitJsSegments(raw)
-            var v: Any? = ""
-            for (seg in segments) {
-                v = if (seg.isJs) runtime.eval(seg.content, result = v, baseUrl = source.optString("bookSourceUrl", "")) else seg.content
+            try {
+                val segments = LegadoRuleAnalyzer.splitJsSegments(raw)
+                var v: Any? = ""
+                for (seg in segments) {
+                    v = if (seg.isJs) runtime.eval(
+                        seg.content,
+                        result = v,
+                        baseUrl = source.optString("bookSourceUrl", "")
+                    ) else seg.content
+                }
+                v?.toString()?.trim() ?: ""
+            } catch (_: Exception) {
+                return "[]"
             }
-            v?.toString()?.trim() ?: ""
         } else {
             raw
         }
@@ -469,25 +480,105 @@ object LegadoWebBook {
                 }
                 return out.toString()
             } catch (_: Exception) {
+                try {
+                    val reader = JsonReader(StringReader(evaluated)).apply { isLenient = true }
+                    val parsed = JsonParser.parseReader(reader)
+                    if (parsed.isJsonArray) {
+                        for (el in parsed.asJsonArray) {
+                            if (!el.isJsonObject) continue
+                            val obj = el.asJsonObject
+                            val title = obj.get("title")?.takeIf { !it.isJsonNull }?.asString?.trim() ?: ""
+                            val url = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim() ?: ""
+                            if (title.isNotEmpty() && url.isNotEmpty()) {
+                                out.put(JSONObject().put("title", title).put("url", url))
+                            }
+                        }
+                        return out.toString()
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
-        val entries = evaluated.split(Regex("""[\n\r&]+"""))
+        val entries = evaluated.split(Regex("""(&&|\r?\n)+"""))
         for (entry in entries) {
             val line = entry.trim()
-            if (line.isEmpty()) continue
+            if (line.isEmpty() || line.startsWith("#")) continue
             val sep = line.indexOf("::")
+            var title = ""
+            var url = ""
             if (sep > 0) {
-                val title = line.substring(0, sep).trim()
-                val url = line.substring(sep + 2).trim()
-                if (title.isNotEmpty() && url.isNotEmpty()) {
-                    out.put(JSONObject().put("title", title).put("url", url))
+                title = line.substring(0, sep).trim()
+                url = line.substring(sep + 2).trim()
+            } else {
+                val comma = line.indexOf(",")
+                if (comma > 0) {
+                    val left = line.substring(0, comma).trim()
+                    val right = line.substring(comma + 1).trim()
+                    if (left.isNotEmpty() &&
+                        !left.startsWith("http://", true) &&
+                        !left.startsWith("https://", true) &&
+                        !left.startsWith("/") &&
+                        (right.startsWith("http://", true) ||
+                            right.startsWith("https://", true) ||
+                            right.startsWith("/"))
+                    ) {
+                        title = left
+                        url = right
+                    }
                 }
+            }
+            if (title.isNotEmpty() && url.isNotEmpty()) {
+                out.put(JSONObject().put("title", title).put("url", url))
             }
         }
         return out.toString()
     }
 
-    fun explore(sourceJsonStr: String, exploreUrl: String, page: Int = 1): String {
+    private fun mergeExploreRule(source: JSONObject): JSONObject {
+        val er = source.optJSONObject("ruleExplore")
+        val sr = source.optJSONObject("ruleSearch")
+        if (er == null || er.optString("bookList").isBlank()) {
+            return sr ?: JSONObject()
+        }
+        val merged = JSONObject()
+        if (sr != null) {
+            val keys = sr.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                merged.put(k, sr.opt(k))
+            }
+        }
+        val fieldKeys = arrayOf(
+            "bookList",
+            "name",
+            "author",
+            "intro",
+            "kind",
+            "lastChapter",
+            "updateTime",
+            "bookUrl",
+            "coverUrl",
+            "wordCount"
+        )
+        for (k in fieldKeys) {
+            val v = er.optString(k, "")
+            if (v.isNotBlank()) {
+                merged.put(k, v)
+            }
+        }
+        return merged
+    }
+
+    fun explore(
+        sourceJsonStr: String,
+        exploreUrl: String,
+        page: Int = 1,
+        timeoutMs: Int = 12000,
+        cancelGroup: String = ""
+    ): String {
+        if (LegadoHttpClient.isGroupCancelled(cancelGroup)) {
+            return JSONObject().put("books", JSONArray()).put("logs", JSONArray()).toString()
+        }
         val source = JSONObject(sourceJsonStr)
         val runtime = LegadoRhinoRuntime(source)
         val req = LegadoAnalyzeUrl.buildRequest(
@@ -497,11 +588,9 @@ object LegadoWebBook {
             runtime = runtime,
             page = page
         )
-        val resp = execHttp(source, req)
+        val resp = execHttp(source, req, timeoutMs = timeoutMs, cancelGroup = cancelGroup)
         val body = applyLoginCheckJs(source, runtime, resp)
-        val rule = source.optJSONObject("ruleExplore")?.takeIf { it.optString("bookList").isNotBlank() }
-            ?: source.optJSONObject("ruleSearch")
-            ?: JSONObject()
+        val rule = mergeExploreRule(source)
         val books = parseBookList(body, resp.url, source, rule, runtime, "", page)
         return JSONObject()
             .put("books", books)
@@ -672,8 +761,7 @@ object LegadoWebBook {
             currentUrl = tocResp.url
         }
 
-        val collected = mutableListOf<JSONObject>()
-        val seenUrls = hashSetOf<String>()
+        val rawCollected = mutableListOf<Pair<String, String>>()
         val visitedPages = hashSetOf<String>()
         val queue = ArrayDeque<String>()
         var pageCount = 0
@@ -696,24 +784,13 @@ object LegadoWebBook {
                 val hrefs = evalRuleStringList(item, urlRule, currentUrl, runtime, book = bookMap)
                 val n = minOf(titles.size, hrefs.size)
                 for (i in 0 until n) {
-                    var t = titles[i].trim()
+                    val t = titles[i].trim()
                     val h = hrefs[i].trim()
                     if (t.isEmpty() || h.isEmpty()) continue
                     if (h.startsWith("javascript:", true) || h.startsWith("mailto:", true)) continue
                     val full = LegadoAnalyzeUrl.resolveUrl(h, currentUrl)
-                    if (full.isEmpty() || !seenUrls.add(full)) continue
-                    if (formatJs.isNotEmpty()) {
-                        val fmt = runtime.eval(
-                            script = formatJs,
-                            result = t,
-                            baseUrl = currentUrl,
-                            book = bookMap,
-                            chapter = mapOf("title" to t, "url" to full, "index" to collected.size),
-                            title = t
-                        )?.toString()?.trim()
-                        if (!fmt.isNullOrEmpty()) t = fmt
-                    }
-                    collected.add(JSONObject().put("title", t).put("href", full))
+                    if (full.isEmpty()) continue
+                    rawCollected.add(t to full)
                 }
             }
             if (nextRule.isNotBlank()) {
@@ -734,9 +811,35 @@ object LegadoWebBook {
             currentUrl = nextResp.url
         }
 
-        if (reversed) collected.reverse()
+        // Legado 3.0 目录去重规则：若 `-` 倒序则先反转，再按 URL 保留「最后一次出现」，剥离笔趣阁等站点顶部的「最新章节」倒序区。
+        if (reversed) rawCollected.reverse()
+        val deduped = ArrayList<Pair<String, String>>(rawCollected.size)
+        val seenUrls = HashSet<String>(rawCollected.size)
+        for (i in rawCollected.size - 1 downTo 0) {
+            val pair = rawCollected[i]
+            if (seenUrls.add(pair.second)) {
+                deduped.add(pair)
+            }
+        }
+        deduped.reverse()
+
         val arr = JSONArray()
-        for (c in collected) arr.put(c)
+        for (idx in deduped.indices) {
+            var t = deduped[idx].first
+            val full = deduped[idx].second
+            if (formatJs.isNotEmpty()) {
+                val fmt = runtime.eval(
+                    script = formatJs,
+                    result = t,
+                    baseUrl = currentUrl,
+                    book = bookMap,
+                    chapter = mapOf("title" to t, "url" to full, "index" to idx),
+                    title = t
+                )?.toString()?.trim()
+                if (!fmt.isNullOrEmpty()) t = fmt
+            }
+            arr.put(JSONObject().put("title", t).put("href", full))
+        }
         return arr
     }
 

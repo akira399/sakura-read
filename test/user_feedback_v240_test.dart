@@ -164,6 +164,7 @@ void main() {
       );
 
       final prefs = AppPrefs();
+      expect(prefs.gyroHaloEnabled, isTrue);
       prefs.applyVisualStylePreset(VisualStylePreset.pureMinimal);
       expect(prefs.visualStyle, VisualStylePreset.pureMinimal);
       expect(prefs.accent, SakuraAccents.ink);
@@ -172,6 +173,9 @@ void main() {
       expect(prefs.shelfSakuraPetals, isFalse);
       expect(prefs.silkBookmarkAndStamp, isFalse);
       expect(prefs.gyroHaloEnabled, isFalse);
+
+      prefs.applyVisualStylePreset(VisualStylePreset.sakuraAtelier);
+      expect(prefs.gyroHaloEnabled, isTrue);
 
       final light = SakuraTheme.build(
         prefs.accent,

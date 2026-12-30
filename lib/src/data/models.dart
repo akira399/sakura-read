@@ -230,11 +230,19 @@ class Book {
     return n + charOffset;
   }
 
+  /// 是否为尚未绑定书源与目录的在线空壳书（如从阅读备份极速导入的书目）。
+  bool get isOnlineShell =>
+      format == BookFormat.online &&
+      (path.startsWith('shell://') ||
+          (chapters.isEmpty && storedChapterCount <= 0));
+
   String get formatLabel => switch (format) {
     BookFormat.txt => 'TXT',
     BookFormat.epub => 'EPUB',
     BookFormat.online =>
-      bookType == 1
+      isOnlineShell
+          ? '待换源'
+          : bookType == 1
           ? '有声'
           : (bookType == 2 || mangaMode)
           ? '漫画'

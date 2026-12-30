@@ -60,6 +60,82 @@ const _petPoutSnackLines = [
   '哼哼，再捣乱我就要躲去屏幕边边偷看你啦',
 ];
 
+/// 点击桌宠时的丰富动作差分池（8 种立绘 + 对应情绪与动效）。
+class _PetTapAction {
+  const _PetTapAction({
+    required this.id,
+    required this.asset,
+    required this.mood,
+    required this.motion,
+    required this.lines,
+  });
+
+  final String id;
+  final String asset;
+  final PetLiveMood mood;
+  final String motion;
+  final List<String> lines;
+}
+
+const _petTapActions = <_PetTapAction>[
+  _PetTapAction(
+    id: 'wave',
+    asset: 'assets/images/pet_wave.png',
+    mood: PetLiveMood.happy,
+    motion: 'wave',
+    lines: ['嗨～今天也一起读一点吧！', '挥挥手，欢迎回来找我玩～'],
+  ),
+  _PetTapAction(
+    id: 'dance',
+    asset: 'assets/images/pet_dance.png',
+    mood: PetLiveMood.happy,
+    motion: 'dance',
+    lines: ['给你跳一支樱花小舞～', '转个圈圈，阅读心情变晴朗！'],
+  ),
+  _PetTapAction(
+    id: 'curious',
+    asset: 'assets/images/pet_curious.png',
+    mood: PetLiveMood.thinking,
+    motion: 'tilt',
+    lines: ['嗯？发现什么精彩剧情啦？', '歪头观察中……这本书好看吗？'],
+  ),
+  _PetTapAction(
+    id: 'encourage',
+    asset: 'assets/images/pet_encourage.png',
+    mood: PetLiveMood.speaking,
+    motion: 'hop',
+    lines: ['加油呀！每读完一章都是小成就～', '今天也很棒，我一直在旁边给你打气！'],
+  ),
+  _PetTapAction(
+    id: 'tea',
+    asset: 'assets/images/pet_tea.png',
+    mood: PetLiveMood.idle,
+    motion: 'sway',
+    lines: ['喝口热茶，慢悠悠看故事最舒服啦～', '茶香配好书，歇口气再继续吧'],
+  ),
+  _PetTapAction(
+    id: 'stretch',
+    asset: 'assets/images/pet_stretch.png',
+    mood: PetLiveMood.idle,
+    motion: 'hop',
+    lines: ['伸个大懒腰～记得眨眨眼放松一下哦！', '呼——舒展一下肩膀再看书吧'],
+  ),
+  _PetTapAction(
+    id: 'read',
+    asset: 'assets/images/pet_read.png',
+    mood: PetLiveMood.reading,
+    motion: 'nudge',
+    lines: ['我也在认真翻小书本陪你呢～', '嘘，故事正到精彩的地方啦'],
+  ),
+  _PetTapAction(
+    id: 'cheer',
+    asset: 'assets/images/pet_cheer.png',
+    mood: PetLiveMood.happy,
+    motion: 'celebrate',
+    lines: ['有你一起看书真开心！', '耶！樱花树下读书最幸福啦～'],
+  ),
+];
+
 class _PetOverlayState extends State<PetOverlay>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   static const double _size = 76;
@@ -76,13 +152,16 @@ class _PetOverlayState extends State<PetOverlay>
   Timer? _menuTimer;
   Timer? _lookResetTimer;
   Timer? _idleActionTimer;
+  Timer? _motionTimer;
 
   final math.Random _rng = math.Random();
+  int _lastTapActionIndex = -1;
 
   String? _line;
   PetLiveMood _mood = PetLiveMood.idle;
   String? _assetOverride;
   DateTime _lastInteractionAt = DateTime.now();
+  bool _hasInteracted = false;
   bool _dozing = false;
   double _tilt = 0;
   int _seenFeedAt = 0;
@@ -153,6 +232,7 @@ class _PetOverlayState extends State<PetOverlay>
     _menuTimer?.cancel();
     _lookResetTimer?.cancel();
     _idleActionTimer?.cancel();
+    _motionTimer?.cancel();
     _celebrate.dispose();
     _hearts.dispose();
     super.dispose();
@@ -166,6 +246,7 @@ class _PetOverlayState extends State<PetOverlay>
         !widget.pet.paused &&
         !(widget.pet.readerActive && !widget.pet.showPetInReader);
     if (!active) {
+      _motionTimer?.cancel();
       _tilt = 0;
       _menuOpen = false;
       _celebrate.stop();
@@ -265,6 +346,111 @@ class _PetOverlayState extends State<PetOverlay>
     } catch (_) {}
   }
 
+  void _playDance() {
+    _motionTimer?.cancel();
+    if (!mounted ||
+        !widget.pet.motionEnabled ||
+        _reduceMotion ||
+        !_foreground) {
+      return;
+    }
+    var beat = 0;
+    _motionTimer = Timer.periodic(const Duration(milliseconds: 170), (timer) {
+      if (!mounted ||
+          !widget.pet.enabled ||
+          widget.pet.paused ||
+          !widget.pet.motionEnabled ||
+          _reduceMotion ||
+          !_foreground ||
+          beat >= 10) {
+        timer.cancel();
+        if (mounted) setState(() => _tilt = 0);
+        return;
+      }
+      setState(() => _tilt = beat.isEven ? -0.12 : 0.12);
+      beat++;
+    });
+    _playNudge();
+    _playHearts();
+  }
+
+  void _playWave() {
+    _motionTimer?.cancel();
+    if (!mounted ||
+        !widget.pet.motionEnabled ||
+        _reduceMotion ||
+        !_foreground) {
+      return;
+    }
+    var beat = 0;
+    _motionTimer = Timer.periodic(const Duration(milliseconds: 130), (timer) {
+      if (!mounted ||
+          !widget.pet.enabled ||
+          widget.pet.paused ||
+          !widget.pet.motionEnabled ||
+          _reduceMotion ||
+          !_foreground ||
+          beat >= 4) {
+        timer.cancel();
+        if (mounted) setState(() => _tilt = 0);
+        return;
+      }
+      setState(() => _tilt = beat.isEven ? -0.09 : 0.09);
+      beat++;
+    });
+    _playNudge();
+  }
+
+  void _playTiltBrief(double angle) {
+    _motionTimer?.cancel();
+    if (!mounted ||
+        !widget.pet.motionEnabled ||
+        _reduceMotion ||
+        !_foreground) {
+      return;
+    }
+    setState(() => _tilt = angle);
+    _motionTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted && !_dragging) setState(() => _tilt = 0);
+    });
+    _playNudge();
+  }
+
+  _PetTapAction _performRandomTapAction({String? overrideLine}) {
+    var nextIndex = _rng.nextInt(_petTapActions.length);
+    if (_petTapActions.length > 1 && nextIndex == _lastTapActionIndex) {
+      nextIndex =
+          (nextIndex + 1 + _rng.nextInt(_petTapActions.length - 1)) %
+          _petTapActions.length;
+    }
+    _lastTapActionIndex = nextIndex;
+    final action = _petTapActions[nextIndex];
+    _setTemporaryMood(
+      action.mood,
+      assetOverride: action.asset,
+      duration: const Duration(seconds: 5),
+    );
+    switch (action.motion) {
+      case 'dance':
+        _playDance();
+      case 'wave':
+        _playWave();
+      case 'celebrate':
+        _playCelebrate();
+        _playHearts();
+      case 'tilt':
+        _playTiltBrief(0.11);
+      case 'sway':
+        _playTiltBrief(-0.08);
+      case 'hop':
+      case 'nudge':
+      default:
+        _playNudge();
+    }
+    _showLine(overrideLine ?? _pickLine(action.lines));
+    return action;
+  }
+
   void _playHearts() {
     if (!mounted ||
         !widget.pet.motionEnabled ||
@@ -321,8 +507,13 @@ class _PetOverlayState extends State<PetOverlay>
 
   void _checkDoze() {
     if (!mounted) return;
+    final now = DateTime.now();
+    if (_hasInteracted &&
+        now.difference(_lastInteractionAt) < const Duration(minutes: 5)) {
+      return;
+    }
     final shouldDoze = shouldPetDoze(
-      now: DateTime.now(),
+      now: now,
       lastInteraction: _lastInteractionAt,
     );
     if (shouldDoze != _dozing) {
@@ -404,13 +595,18 @@ class _PetOverlayState extends State<PetOverlay>
     if (mounted) setState(() => _mood = PetLiveMood.idle);
   }
 
-  bool _markInteraction() {
+  bool _markInteraction({bool gentleWake = false}) {
+    _hasInteracted = true;
     _lastInteractionAt = DateTime.now();
     _dockTimer?.cancel();
     if (_dockedSide != 0) {
       setState(() => _dockedSide = 0);
     }
     if (!_dozing) return false;
+    if (gentleWake) {
+      setState(() => _dozing = false);
+      return false;
+    }
     setState(() {
       _dozing = false;
       _mood = PetLiveMood.pouting;
@@ -461,7 +657,11 @@ class _PetOverlayState extends State<PetOverlay>
               }[action] ??
               '我在这里',
         );
-        if (action == 'dance' || action == 'wave') {
+        if (action == 'dance') {
+          _playDance();
+        } else if (action == 'wave') {
+          _playWave();
+        } else if (action == 'encourage') {
           _playCelebrate();
           _playHearts();
         }
@@ -528,30 +728,40 @@ class _PetOverlayState extends State<PetOverlay>
 
     switch (result.reason) {
       case 'daily_cap':
-        _setTemporaryMood(PetLiveMood.happy);
-        _showLine('今天互动好多次啦，点气泡可以摸头或问我问题哦～');
+        _performRandomTapAction(overrideLine: '今天互动好多次啦，再点右下角小烟花可以看全部动作哦～');
       default:
         if (result.leveledUp) {
+          _setTemporaryMood(
+            PetLiveMood.happy,
+            assetOverride: 'assets/images/pet_cheer.png',
+            duration: const Duration(seconds: 5),
+          );
           _playCelebrate();
           _playHearts();
           _showLine('亲密度升级！现在是「${widget.pet.levelName}」啦 🎉');
         } else {
-          _setTemporaryMood(PetLiveMood.happy);
-          _playNudge();
-          _showLine(_pickLine(petHopLines));
+          _performRandomTapAction();
         }
     }
   }
 
   void _performPat() {
-    if (_markInteraction()) return;
+    if (_markInteraction(gentleWake: true)) return;
     final result = widget.pet.pat();
     if (result.reason == 'pat_cap') {
-      _setTemporaryMood(PetLiveMood.shy);
+      _setTemporaryMood(
+        PetLiveMood.shy,
+        assetOverride: 'assets/images/pet_shy.png',
+        duration: const Duration(seconds: 3),
+      );
       _showLine('呜……今天被摸太多次了啦');
       return;
     }
-    _setTemporaryMood(PetLiveMood.shy, duration: const Duration(seconds: 3));
+    _setTemporaryMood(
+      PetLiveMood.shy,
+      assetOverride: 'assets/images/pet_shy.png',
+      duration: const Duration(seconds: 3),
+    );
     _playHearts();
     _playNudge();
     if (result.leveledUp) {
@@ -575,6 +785,11 @@ class _PetOverlayState extends State<PetOverlay>
       return;
     }
     final res = widget.pet.feed(chosen.id);
+    _setTemporaryMood(
+      PetLiveMood.happy,
+      assetOverride: 'assets/images/pet_snack.png',
+      duration: const Duration(seconds: 4),
+    );
     if (res.leveledUp) {
       _playCelebrate();
       _playHearts();
@@ -777,7 +992,7 @@ class _PetOverlayState extends State<PetOverlay>
                                 ? CrossAxisAlignment.start
                                 : CrossAxisAlignment.end,
                             children: [
-                              if (_line != null && !_menuOpen)
+                              if (_line != null)
                                 Container(
                                   constraints: const BoxConstraints(
                                     maxWidth: 204,
@@ -904,6 +1119,10 @@ class _PetOverlayState extends State<PetOverlay>
                             setState(() => _menuOpen = false);
                             widget.pet.setPetHidden(true);
                           },
+                          onMoreActions: () {
+                            setState(() => _menuOpen = false);
+                            showPetPanelGlobal(widget.pet);
+                          },
                         ),
                       ),
                   ],
@@ -917,7 +1136,7 @@ class _PetOverlayState extends State<PetOverlay>
   }
 }
 
-/// 围绕桌宠展开的轻盈图标环形快捷菜单：摸头 / 喂点心 / 问小樱 / 安静陪伴 / 隐藏。
+/// 围绕桌宠展开的轻盈图标环形快捷菜单：摸头 / 喂点心 / 问小樱 / 更多动作 / 安静陪伴 / 隐藏。
 class _QuickActionRing extends StatelessWidget {
   const _QuickActionRing({
     required this.center,
@@ -933,6 +1152,7 @@ class _QuickActionRing extends StatelessWidget {
     required this.onAsk,
     required this.onToggleQuiet,
     required this.onHide,
+    required this.onMoreActions,
   });
 
   final Offset center;
@@ -948,6 +1168,7 @@ class _QuickActionRing extends StatelessWidget {
   final VoidCallback onAsk;
   final VoidCallback onToggleQuiet;
   final VoidCallback onHide;
+  final VoidCallback onMoreActions;
 
   static const double _btnSize = 40;
   static const double _edgePad = 8;
@@ -975,6 +1196,12 @@ class _QuickActionRing extends StatelessWidget {
             onTap: onAsk,
           ),
           (
+            icon: Icons.celebration_outlined,
+            label: '更多动作',
+            highlighted: false,
+            onTap: onMoreActions,
+          ),
+          (
             icon: quiet ? Icons.volume_off_rounded : Icons.nightlight_outlined,
             label: '安静陪伴',
             highlighted: quiet,
@@ -995,14 +1222,14 @@ class _QuickActionRing extends StatelessWidget {
     final List<double> anglesDeg;
     final double radius;
     if (onRight) {
-      anglesDeg = const [110, 145, 180, 215, 250];
-      radius = 74;
+      anglesDeg = const [105, 135, 165, 195, 225, 255];
+      radius = 78;
     } else if (onLeft) {
-      anglesDeg = const [-70, -35, 0, 35, 70];
-      radius = 74;
+      anglesDeg = const [-75, -45, -15, 15, 45, 75];
+      radius = 78;
     } else {
-      anglesDeg = const [-90, -18, 54, 126, 198];
-      radius = 70;
+      anglesDeg = const [-90, -30, 30, 90, 150, 210];
+      radius = 74;
     }
 
     final minX = _edgePad;

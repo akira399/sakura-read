@@ -495,8 +495,12 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
         }
         return;
       }
-      await widget.bookStore!.switchOnlineSource(
-        widget.book!.id,
+      final bookId = widget.book!.id;
+      final bookStore = widget.bookStore!;
+      final coverUrl = (info.coverUrl ?? cand.book.coverUrl ?? '').trim();
+      final needCover = widget.book!.coverPath == null && coverUrl.isNotEmpty;
+      await bookStore.switchOnlineSource(
+        bookId,
         path: cand.url,
         sourceUrl: cand.source.bookSourceUrl,
         chapters: info.chapters,
@@ -504,7 +508,28 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
         author: info.author ?? cand.author,
         intro: info.intro,
         preserveMeta: _preserveMeta,
+        bookType: cand.source.bookSourceType,
+        originName: cand.source.bookSourceName,
+        tocUrl: info.tocUrl,
       );
+      if (needCover) {
+        unawaited(
+          () async {
+            final saved = await bookStore.downloadOnlineCover(
+              coverUrl,
+              bookId,
+              refererUrl: cand.url,
+            );
+            if (saved != null && bookStore.byId(bookId)?.coverPath == null) {
+              await bookStore.updateCover(
+                bookId,
+                coverPath: saved,
+                generatedCover: false,
+              );
+            }
+          }().catchError((Object _) {}),
+        );
+      }
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {

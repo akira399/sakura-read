@@ -46,6 +46,8 @@ class _BookDetailPageState extends State<BookDetailPage> {
   /// 已缓存章节数（进度展示用）。
   int? _cachedCount;
 
+  bool _autoSwitchTriggered = false;
+
   BookStore get store => widget.store;
 
   Book? get _book => store.byId(widget.bookId);
@@ -66,8 +68,28 @@ class _BookDetailPageState extends State<BookDetailPage> {
     _progress = _mgr.peekState(widget.bookId)?.toOfflineProgress();
     _refreshCachedCount();
     store.ensureChaptersLoaded(widget.bookId).then((_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
+      if (!_autoSwitchTriggered && (_book?.isOnlineShell ?? false)) {
+        _autoSwitchTriggered = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_autoSwitchForShellBook());
+        });
+      }
     });
+  }
+
+  Future<void> _autoSwitchForShellBook() async {
+    final book = _book;
+    if (book == null || !book.isOnlineShell) return;
+    final sourceStore = SourceStore.shared;
+    if (sourceStore == null || sourceStore.enabled.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('尚未导入可用书源，请先去「书源管理」导入书源后再换源')),
+      );
+      return;
+    }
+    await _switchSource(context, book);
   }
 
   @override
@@ -375,6 +397,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
           );
         }
         final isOnline = book.format == BookFormat.online;
+        final isShell = book.isOnlineShell;
         return Scaffold(
           floatingActionButton: FloatingActionButton.small(
             heroTag: 'edit-cover-${book.id}',
@@ -407,14 +430,15 @@ class _BookDetailPageState extends State<BookDetailPage> {
                     onSwitchSource: isOnline
                         ? () => _switchSource(context, book)
                         : null,
-                    onDownload: isOnline && !_mgr.isBookRunning(book.id)
+                    onDownload:
+                        isOnline && !isShell && !_mgr.isBookRunning(book.id)
                         ? _downloadAll
                         : null,
                   ),
                 ),
               ),
-              // 离线缓存状态 / 下载进度（仅在线书）
-              if (isOnline)
+              // 离线缓存状态 / 下载进度（仅已绑定书源的在线书）
+              if (isOnline && !isShell)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
@@ -462,7 +486,40 @@ class _BookDetailPageState extends State<BookDetailPage> {
               ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 30),
-                sliver: book.chapters.isEmpty && book.storedChapterCount > 0
+                sliver: isShell
+                    ? SliverToBoxAdapter(
+                        child: SoftCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SectionTitle(
+                                icon: Icons.swap_horiz_rounded,
+                                title: '尚未绑定书源目录',
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                book.chapterIndex > 0
+                                    ? '已保留备份进度：第 ${book.chapterIndex + 1} 章${book.latestChapterTitle.isNotEmpty ? '（${book.latestChapterTitle}）' : ''}'
+                                    : '点击下方按钮自动在本地书源中搜索并绑定目录',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.5,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              FilledButton.icon(
+                                onPressed: () => _switchSource(context, book),
+                                icon: const Icon(Icons.swap_horiz_rounded),
+                                label: const Text('自动换源搜索'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : book.chapters.isEmpty && book.storedChapterCount > 0
                     ? const SliverToBoxAdapter(
                         child: Padding(
                           padding: EdgeInsets.symmetric(vertical: 28),
@@ -494,16 +551,25 @@ class _BookDetailPageState extends State<BookDetailPage> {
     );
   }
 
-  void _openReader(BuildContext context, Book book) {
-    store.touch(book.id);
+  Future<void> _openReader(BuildContext context, Book book) async {
+    var target = book;
+    if (book.isOnlineShell) {
+      final ok = await _switchSource(context, book);
+      if (!ok || !mounted) return;
+      target = store.byId(book.id) ?? book;
+    }
+    if (!context.mounted) return;
+    store.touch(target.id);
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ReaderPage(
           store: store,
           prefs: widget.prefs,
-          bookId: book.id,
-          chapterIndex: book.safeChapterIndex,
-          charOffset: book.charOffset,
+          bookId: target.id,
+          chapterIndex: target.isOnlineShell
+              ? target.chapterIndex
+              : target.safeChapterIndex,
+          charOffset: target.charOffset,
         ),
       ),
     );
@@ -525,9 +591,9 @@ class _BookDetailPageState extends State<BookDetailPage> {
   }
 
   /// 在线书换源：自动搜索候选 → 选择 → 切换（保留阅读进度）。
-  Future<void> _switchSource(BuildContext context, Book book) async {
+  Future<bool> _switchSource(BuildContext context, Book book) async {
     final sourceStore = SourceStore.shared;
-    if (sourceStore == null) return;
+    if (sourceStore == null) return false;
     final messenger = ScaffoldMessenger.of(context);
     final ok = await showSourceSwitchSheet(
       context,
@@ -538,6 +604,7 @@ class _BookDetailPageState extends State<BookDetailPage> {
     if (ok) {
       messenger.showSnackBar(const SnackBar(content: Text('已换源 🎀')));
     }
+    return ok;
   }
 }
 
@@ -869,7 +936,9 @@ class _Actions extends StatelessWidget {
             onPressed: onContinue,
             icon: const Icon(Icons.auto_stories_rounded, size: 20),
             label: Text(
-              book.finished
+              book.isOnlineShell
+                  ? '选源并开始阅读'
+                  : book.finished
                   ? '重新阅读'
                   : started
                   ? '继续阅读 · 第 ${book.safeChapterIndex + 1} 章'

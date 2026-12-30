@@ -205,6 +205,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   double _safeBottom = 0;
   bool? _lastHideStatusBar;
   bool _redirectedOut = false;
+  bool _autoShellSwitchPrompted = false;
 
   void _syncSystemUiMode() {
     final hide = widget.prefs.readerHideStatusBar;
@@ -289,7 +290,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       });
       return;
     }
-    _chapterIndex = widget.chapterIndex ?? book?.safeChapterIndex ?? 0;
+    _chapterIndex =
+        widget.chapterIndex ??
+        (book != null && book.isOnlineShell
+            ? book.chapterIndex
+            : book?.safeChapterIndex) ??
+        0;
     _targetOffset = widget.charOffset ?? book?.charOffset ?? 0;
     _lastChineseConvert = widget.prefs.chineseConvert;
     WidgetsBinding.instance.addObserver(this);
@@ -543,6 +549,21 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       final book = _book;
       if (book == null) throw '这本书不在书架里了';
       await widget.store.ensureChaptersLoaded(book.id);
+      if (book.isOnlineShell) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _barsVisible = true;
+          _error = '这本书尚未绑定书源，请选择一个书源后开始阅读';
+        });
+        if (!_autoShellSwitchPrompted) {
+          _autoShellSwitchPrompted = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_showSourceSwitch());
+          });
+        }
+        return;
+      }
       _content ??= createBookContent(book, widget.store);
       // 插图目录（EPUB 专用；图片在导入时已抽到 <cacheDir>/img/）
       final imgDir = '${widget.store.chapterCacheDir(book.id).path}/img';
@@ -1462,6 +1483,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _safeBottom = viewPad.bottom;
     final bg = widget.prefs.readerBg;
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       backgroundColor: bg.color,
       body: Stack(
         children: [
@@ -1979,6 +2001,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           ),
       ],
     );
+  }
+
+  /// 当前章节内阅读进度（0~1），用于底部进度条拖动。
+  double get _chapterProgress {
+    if (widget.prefs.pageMode == PageTurnMode.scroll) {
+      if (_chapterText.isEmpty) return 0;
+      return (_scrollOffset / _chapterText.length).clamp(0.0, 1.0);
+    }
+    if (_pages.isEmpty) return 0;
+    if (_pages.length <= 1) return 1;
+    return (_pageIndex / (_pages.length - 1)).clamp(0.0, 1.0);
   }
 
   /// 全书进度（0~1）。
@@ -2616,13 +2649,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Widget _buildBottomBar(ReaderBg bg) {
     final book = _book;
+    final isScroll = widget.prefs.pageMode == PageTurnMode.scroll;
     return ReaderBottomBar(
       visible: _barsVisible,
       bg: bg,
       frosted: widget.prefs.frostedGlass,
       book: book,
       chapterIndex: _chapterIndex,
-      progress: progress,
+      progress: _chapterProgress,
+      chapterPageIndex: isScroll ? null : _pageIndex,
+      chapterPageCount: isScroll || _pages.isEmpty ? null : _pages.length,
+      chapterProgressMode: true,
       ttsActive: _ttsActive,
       autoReadActive: _autoReadActive,
       onPrevChapter: () => _goToChapter(_chapterIndex - 1, 0),
@@ -2631,7 +2668,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       onShowBookmarks: _showBookmarkSheet,
       onStartTts: _startTts,
       onShowSettings: _showSettingsSheet,
-      onJumpProgress: _jumpToProgress,
+      onJumpProgress: _jumpToChapterProgress,
       onToggleNightMode: widget.prefs.toggleReaderNight,
       onToggleAutoRead: _toggleAutoRead,
       onShowSourceSwitch: book?.format == BookFormat.online
@@ -3133,65 +3170,219 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
-  void _jumpToProgress(double value) {
-    final book = _book;
-    if (book == null) return;
-    final target = book.resolveProgressTarget(value);
-    if (target == null) return;
-    var offset = target.charOffset;
-    if (target.chapterIndex == _chapterIndex &&
-        offset == 0 &&
-        _chapterText.isNotEmpty) {
-      final count = book.chapterCount;
-      final clamped = value.clamp(0.0, 1.0);
-      final frac = clamped >= 1.0
-          ? 1.0
-          : ((clamped * count) - target.chapterIndex).clamp(0.0, 1.0);
-      offset = (frac * _chapterText.length).round().clamp(
+  void _jumpToChapterProgress(double value) {
+    final v = value.clamp(0.0, 1.0);
+    if (widget.prefs.pageMode == PageTurnMode.scroll) {
+      if (_chapterText.isEmpty) return;
+      final targetOffset = (v * _chapterText.length).round().clamp(
         0,
         _chapterText.length,
       );
+      setState(() {
+        _scrollOffset = targetOffset;
+        _targetOffset = targetOffset;
+      });
+      _scrollKey.currentState?.scrollToOffset(_chapterIndex, targetOffset);
+      _saveProgress();
+      return;
     }
-    unawaited(_goToChapter(target.chapterIndex, offset));
+    if (_pages.isEmpty) return;
+    final targetPage = _pages.length <= 1
+        ? 0
+        : (v * (_pages.length - 1)).round().clamp(0, _pages.length - 1);
+    final maxFlow = _flow.isEmpty ? 0 : _flow.length - 1;
+    final targetFlow = (_flowChapterStart + targetPage).clamp(0, maxFlow);
+    setState(() {
+      _pageIndex = targetPage;
+      _targetOffset = _pages[targetPage].start;
+      _flowIndex = targetFlow;
+    });
+    if (_flow.isNotEmpty) {
+      _jumpPagerTo(targetFlow);
+    }
+    _afterPageChanged();
   }
 
   void _showChapterSheet() {
-    final book = _book;
-    if (book == null) return;
+    final initialBook = _book;
+    if (initialBook == null) return;
+    var reversed = false;
+    var refreshing = false;
+    final listKey = GlobalKey<_ChapterListState>();
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(sheetContext).height * 0.62,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Row(
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final book = _book ?? initialBook;
+          final mq = MediaQuery.of(sheetContext);
+          final kbBottom = mq.viewInsets.bottom;
+          final maxSheetHeight = (mq.size.height - kbBottom).clamp(
+            240.0,
+            mq.size.height * 0.72,
+          );
+          final canRefreshOnline =
+              book.format == BookFormat.online &&
+              (book.sourceUrl?.isNotEmpty ?? false);
+
+          Future<void> refreshToc() async {
+            if (refreshing || !canRefreshOnline) return;
+            final source = SourceStore.shared?.byUrl(book.sourceUrl!);
+            if (source == null) {
+              _toastLate('当前书源不存在或已被删除');
+              return;
+            }
+            setSheetState(() => refreshing = true);
+            final svc = OnlineBookService();
+            try {
+              final info = await svc.fetchInfo(source, book.path);
+              if (info.chapters.isEmpty) {
+                _toastLate('刷新目录失败：目录为空');
+              } else {
+                final prevTitle =
+                    book.chapters.isNotEmpty &&
+                        _chapterIndex >= 0 &&
+                        _chapterIndex < book.chapters.length
+                    ? book.chapters[_chapterIndex].title.trim()
+                    : '';
+                book.chapters
+                  ..clear()
+                  ..addAll(info.chapters);
+                book.storedChapterCount = info.chapters.length;
+                if (info.tocUrl != null && info.tocUrl!.isNotEmpty) {
+                  book.tocUrl = info.tocUrl!;
+                }
+                book.latestChapterTitle = info.chapters.last.title;
+                if (prevTitle.isNotEmpty) {
+                  final matched = filterChapterIndices(
+                    info.chapters,
+                    prevTitle,
+                  );
+                  if (matched.isNotEmpty) {
+                    _chapterIndex = matched.first;
+                    book.chapterIndex = matched.first;
+                  } else {
+                    _chapterIndex = _chapterIndex
+                        .clamp(0, info.chapters.length - 1)
+                        .toInt();
+                    book.chapterIndex = _chapterIndex;
+                  }
+                } else {
+                  _chapterIndex = _chapterIndex
+                      .clamp(0, info.chapters.length - 1)
+                      .toInt();
+                  book.chapterIndex = _chapterIndex;
+                }
+                await widget.store.saveBook(book);
+                if (mounted) {
+                  setState(() {});
+                  _toastLate('目录已刷新 · 共 ${info.chapters.length} 章');
+                }
+              }
+            } catch (e) {
+              _toastLate('刷新目录失败：$e');
+            } finally {
+              svc.dispose();
+              if (sheetContext.mounted) {
+                setSheetState(() => refreshing = false);
+              }
+            }
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: kbBottom),
+            child: SafeArea(
+              top: false,
+              child: SizedBox(
+                height: maxSheetHeight,
+                child: Column(
                   children: [
-                    const Icon(Icons.format_list_bulleted_rounded, size: 18),
-                    const SizedBox(width: 8),
-                    Text(
-                      '目录 · 共 ${book.chapterCount} 章',
-                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 8, 6),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.format_list_bulleted_rounded,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '目录 · 共 ${book.chapterCount} 章',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '定位当前章',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(
+                              Icons.my_location_rounded,
+                              size: 19,
+                            ),
+                            onPressed: () =>
+                                listKey.currentState?.scrollToCurrent(),
+                          ),
+                          IconButton(
+                            tooltip: reversed ? '切换正序' : '切换倒序',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              reversed
+                                  ? Icons.arrow_upward_rounded
+                                  : Icons.arrow_downward_rounded,
+                              size: 19,
+                            ),
+                            onPressed: () =>
+                                setSheetState(() => reversed = !reversed),
+                          ),
+                          if (canRefreshOnline)
+                            refreshing
+                                ? const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    child: SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  )
+                                : IconButton(
+                                    tooltip: '刷新目录',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 20,
+                                    ),
+                                    onPressed: refreshToc,
+                                  ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: _ChapterList(
+                        key: listKey,
+                        book: book,
+                        currentIndex: _chapterIndex,
+                        reversed: reversed,
+                        onTap: (index) {
+                          Navigator.of(sheetContext).pop();
+                          _goToChapter(index, 0);
+                        },
+                      ),
                     ),
                   ],
                 ),
               ),
-              Expanded(
-                child: _ChapterList(
-                  book: book,
-                  currentIndex: _chapterIndex,
-                  onTap: (index) {
-                    Navigator.of(sheetContext).pop();
-                    _goToChapter(index, 0);
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -4140,9 +4331,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _flowChapterStart = 0;
     _pendingCross = false;
     _flowDirty = false;
-    _chapterIndex = book.chapterCount == 0
-        ? 0
-        : _chapterIndex.clamp(0, book.chapterCount - 1).toInt();
+    _chapterIndex = book.safeChapterIndex;
     _pageIndex = 0;
     _targetOffset = 0;
     _pagerKey = GlobalKey<_PagedReaderState>();
@@ -5848,21 +6037,92 @@ class BookImage extends StatelessWidget {
   }
 }
 
-/// 目录列表：打开时直接定位到「当前阅读的章节」。
-///
-/// 用户反馈（#1）：章节目录每次都从第 1 章开始选，长书翻起来很痛苦。
-/// 这里用固定行高 + initialScrollOffset 先把列表滚到当前章附近，
-/// 再在首帧后用 ensureVisible 精确对齐（行高因字体缩放可能略有偏差）。
+/// 将 1..9999 的正整数转换为常见中文数字（如 11 → 十一，265 → 二百六十五）。
+@visibleForTesting
+String intToChineseNumeral(int n) {
+  if (n <= 0 || n >= 10000) return '$n';
+  const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  const units = ['', '十', '百', '千'];
+  final s = '$n';
+  final buf = StringBuffer();
+  var zeroPending = false;
+  for (var i = 0; i < s.length; i++) {
+    final d = s.codeUnitAt(i) - 48;
+    final pos = s.length - 1 - i;
+    if (d == 0) {
+      if (buf.isNotEmpty) zeroPending = true;
+    } else {
+      if (zeroPending) {
+        buf.write('零');
+        zeroPending = false;
+      }
+      if (!(d == 1 && pos == 1 && buf.isEmpty)) {
+        buf.write(digits[d]);
+      }
+      buf.write(units[pos]);
+    }
+  }
+  return buf.toString();
+}
+
+/// 过滤并排序目录匹配索引：支持章节名关键词、阿拉伯数字与中文数字章节名（如搜 `11` 命中 `第十一节` 与第 11 章）。
+@visibleForTesting
+List<int> filterChapterIndices(List<ChapterRef> chapters, String query) {
+  final q = query.trim();
+  if (q.isEmpty) {
+    return [for (var i = 0; i < chapters.length; i++) i];
+  }
+  final qLower = q.toLowerCase();
+  final numVal = int.tryParse(q);
+  String? cnNum;
+  String? cnNumAlt;
+  if (numVal != null && numVal > 0 && numVal < 10000) {
+    cnNum = intToChineseNumeral(numVal);
+    if (cnNum.startsWith('二百') || cnNum.startsWith('二千')) {
+      cnNumAlt = '两${cnNum.substring(1)}';
+    }
+  }
+
+  final out = <int>[];
+  final seen = <int>{};
+
+  // 纯数字搜索时，优先把 1-based 第 N 章放到结果首位
+  if (numVal != null && numVal >= 1 && numVal <= chapters.length) {
+    final idx = numVal - 1;
+    out.add(idx);
+    seen.add(idx);
+  }
+
+  for (var i = 0; i < chapters.length; i++) {
+    if (seen.contains(i)) continue;
+    final title = chapters[i].title;
+    final lower = title.toLowerCase();
+    final hitText = lower.contains(qLower);
+    final hitCn =
+        (cnNum != null && title.contains(cnNum)) ||
+        (cnNumAlt != null && title.contains(cnNumAlt));
+    if (hitText || hitCn) {
+      out.add(i);
+      seen.add(i);
+    }
+  }
+  return out;
+}
+
+/// 目录列表：打开时直接定位到「当前阅读的章节」，支持搜索章节名/数字/中文数字与正倒序切换。
 class _ChapterList extends StatefulWidget {
   const _ChapterList({
+    super.key,
     required this.book,
     required this.currentIndex,
     required this.onTap,
+    this.reversed = false,
   });
 
   final Book book;
   final int currentIndex;
   final ValueChanged<int> onTap;
+  final bool reversed;
 
   @override
   State<_ChapterList> createState() => _ChapterListState();
@@ -5875,13 +6135,20 @@ class _ChapterListState extends State<_ChapterList> {
   final GlobalKey _currentKey = GlobalKey();
   final TextEditingController _jumpCtrl = TextEditingController();
   ScrollController? _controller;
+  String _query = '';
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_controller != null) return;
     final viewport = MediaQuery.sizeOf(context).height * _sheetRatio;
-    final anchor = widget.currentIndex * _rowHeight - viewport / 3;
+    final displayPos = widget.reversed
+        ? (widget.book.chapters.length - 1 - widget.currentIndex).clamp(
+            0,
+            999999,
+          )
+        : widget.currentIndex;
+    final anchor = displayPos * _rowHeight - viewport / 3;
     _controller = ScrollController(
       initialScrollOffset: anchor < 0 ? 0 : anchor,
     );
@@ -5889,10 +6156,41 @@ class _ChapterListState extends State<_ChapterList> {
   }
 
   void _alignCurrent() {
-    if (!mounted) return;
+    if (!mounted || _query.trim().isNotEmpty) return;
     final current = _currentKey.currentContext;
     if (current == null) return;
     Scrollable.ensureVisible(current, alignment: .33, duration: Duration.zero);
+  }
+
+  void scrollToCurrent() {
+    if (!mounted) return;
+    if (_query.isNotEmpty) {
+      setState(() {
+        _query = '';
+        _jumpCtrl.clear();
+      });
+    }
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.hasClients) return;
+    final len = widget.book.chapters.length;
+    if (len == 0) return;
+    final displayPos = widget.reversed
+        ? (len - 1 - widget.currentIndex).clamp(0, len - 1)
+        : widget.currentIndex.clamp(0, len - 1);
+    final viewport = MediaQuery.sizeOf(context).height * _sheetRatio;
+    final target = (displayPos * _rowHeight - viewport / 3).clamp(
+      0.0,
+      ctrl.position.maxScrollExtent,
+    );
+    ctrl.jumpTo(target);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChapterList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reversed != widget.reversed && _query.trim().isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => scrollToCurrent());
+    }
   }
 
   @override
@@ -5902,21 +6200,24 @@ class _ChapterListState extends State<_ChapterList> {
     super.dispose();
   }
 
-  /// 目录跳转：输入章节号（1 起）直接滚过去。
+  /// 目录跳转：支持数字章节号或关键词匹配首条直接打开。
   void _jumpTo(String raw) {
-    final n = int.tryParse(raw.trim());
-    if (n == null || n < 1 || n > widget.book.chapterCount) return;
-    final ctrl = _controller;
-    if (ctrl == null) return;
-    var target = (n - 1) * _rowHeight.toDouble();
-    if (ctrl.hasClients && target > ctrl.position.maxScrollExtent) {
-      target = ctrl.position.maxScrollExtent;
+    final q = raw.trim();
+    if (q.isEmpty) return;
+    final matches = filterChapterIndices(widget.book.chapters, q);
+    if (matches.isNotEmpty) {
+      FocusScope.of(context).unfocus();
+      widget.onTap(matches.first);
+      return;
     }
-    ctrl.jumpTo(target);
-    FocusScope.of(context).unfocus();
+    final n = int.tryParse(q);
+    if (n != null && n >= 1 && n <= widget.book.chapters.length) {
+      FocusScope.of(context).unfocus();
+      widget.onTap(n - 1);
+    }
   }
 
-  Widget _jumpBar() {
+  Widget _searchBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
       child: Row(
@@ -5924,16 +6225,27 @@ class _ChapterListState extends State<_ChapterList> {
           Expanded(
             child: TextField(
               controller: _jumpCtrl,
-              keyboardType: TextInputType.number,
-              textInputAction: TextInputAction.go,
+              keyboardType: TextInputType.text,
+              textInputAction: TextInputAction.search,
+              onChanged: (v) => setState(() => _query = v),
               onSubmitted: _jumpTo,
               style: const TextStyle(fontSize: 13),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 isDense: true,
-                hintText: '跳到第几章',
-                prefixIcon: Icon(Icons.numbers_rounded, size: 18),
-                border: OutlineInputBorder(),
-                contentPadding: EdgeInsets.symmetric(
+                hintText: '搜索章节名或输入章节号',
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: '清空',
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        onPressed: () {
+                          _jumpCtrl.clear();
+                          setState(() => _query = '');
+                        },
+                      ),
+                border: const OutlineInputBorder(),
+                contentPadding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 10,
                 ),
@@ -5957,49 +6269,95 @@ class _ChapterListState extends State<_ChapterList> {
   @override
   Widget build(BuildContext context) {
     final book = widget.book;
-    final list = Scrollbar(
-      controller: _controller,
-      thumbVisibility: book.chapterCount > 30,
-      interactive: true,
-      thickness: 8,
-      radius: const Radius.circular(4),
-      child: ListView.builder(
-        controller: _controller,
-        itemExtent: _rowHeight,
-        itemCount: book.chapters.length,
-        itemBuilder: (context, index) {
-          final isCurrent = index == widget.currentIndex;
-          final chapter = book.chapters[index];
-          return ListTile(
-            key: isCurrent ? _currentKey : null,
-            dense: true,
-            visualDensity: VisualDensity.compact,
-            selected: isCurrent,
-            title: Text(
-              chapter.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w500,
+    final trimmed = _query.trim();
+    final isFiltering = trimmed.isNotEmpty;
+    final List<int> indices = isFiltering
+        ? filterChapterIndices(book.chapters, trimmed)
+        : widget.reversed
+        ? [for (var i = book.chapters.length - 1; i >= 0; i--) i]
+        : [for (var i = 0; i < book.chapters.length; i++) i];
+
+    final list = indices.isEmpty
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                '未找到包含「$trimmed」的章节',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
-            trailing: chapter.charCount > 0
-                ? Text(
-                    '${chapter.charCount} 字',
-                    style: const TextStyle(fontSize: 11),
-                  )
-                : null,
-            onTap: () => widget.onTap(index),
+          )
+        : Scrollbar(
+            controller: _controller,
+            thumbVisibility: indices.length > 30,
+            interactive: true,
+            thickness: 8,
+            radius: const Radius.circular(4),
+            child: ListView.builder(
+              controller: _controller,
+              itemExtent: _rowHeight,
+              itemCount: indices.length,
+              itemBuilder: (context, pos) {
+                final index = indices[pos];
+                final isCurrent = index == widget.currentIndex;
+                final chapter = book.chapters[index];
+                return ListTile(
+                  key: isCurrent && !isFiltering ? _currentKey : null,
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  selected: isCurrent,
+                  title: Text(
+                    chapter.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w500,
+                    ),
+                  ),
+                  trailing: isFiltering
+                      ? Text(
+                          '#${index + 1}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                        )
+                      : (chapter.charCount > 0
+                            ? Text(
+                                '${chapter.charCount} 字',
+                                style: const TextStyle(fontSize: 11),
+                              )
+                            : null),
+                  onTap: () => widget.onTap(index),
+                );
+              },
+            ),
           );
-        },
-      ),
-    );
-    // 章节多的时候给一个「跳转」输入框（几千章的目录靠滑太痛苦）。
-    if (book.chapterCount < 60) return list;
+
+    if (book.chapterCount <= 1) return list;
     return Column(
       children: [
-        _jumpBar(),
+        _searchBar(),
+        if (isFiltering)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '找到 ${indices.length} 条匹配',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
         Expanded(child: list),
       ],
     );

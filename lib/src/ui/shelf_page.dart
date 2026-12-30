@@ -830,6 +830,13 @@ class _ShelfPageState extends State<ShelfPage> {
 
   /// 列表视图副标题：排序会随当前方式给出相关信息。
   String _bookSubtitle(Book book) {
+    if (book.isOnlineShell) {
+      return [
+        if (book.author.isNotEmpty) book.author,
+        '待换源 · 点开自动搜源',
+        if (book.chapterIndex > 0) '读至第 ${book.chapterIndex + 1} 章',
+      ].join(' · ');
+    }
     final parts = <String>['${book.chapterCount} 章'];
     if (book.totalChars > 0) {
       parts.add('${(book.totalChars / 10000).toStringAsFixed(1)} 万字');
@@ -937,7 +944,9 @@ class _ShelfPageState extends State<ShelfPage> {
           store: widget.store,
           prefs: widget.prefs,
           bookId: book.id,
-          chapterIndex: book.safeChapterIndex,
+          chapterIndex: book.isOnlineShell
+              ? book.chapterIndex
+              : book.safeChapterIndex,
           charOffset: book.charOffset,
         ),
       ),
@@ -1309,7 +1318,7 @@ class _ShelfPageState extends State<ShelfPage> {
               ListTile(
                 leading: const _SheetIcon(Icons.move_to_inbox_outlined),
                 title: const Text('导入阅读书架备份'),
-                subtitle: const Text('bookshelf.json / 备份 ZIP；先导入对应书源'),
+                subtitle: const Text('bookshelf.json / 备份 ZIP；秒速导入，点开自动换源'),
                 onTap: () {
                   Navigator.pop(sheetContext);
                   _importLegacy();

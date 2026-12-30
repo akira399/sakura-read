@@ -40,6 +40,7 @@ class OnlineBookInfo {
     this.kind,
     this.lastChapter,
     this.updateTime,
+    this.tocUrl,
     this.chapters = const [],
     this.statusCode,
   });
@@ -51,6 +52,7 @@ class OnlineBookInfo {
   final String? kind;
   final String? lastChapter;
   final String? updateTime;
+  final String? tocUrl;
   final List<ChapterRef> chapters;
   final int? statusCode;
 }
@@ -152,15 +154,19 @@ class OnlineBookService {
       return (v == null || v.isEmpty) ? null : v;
     }
 
+    var resolvedTocUrl = bookUrl;
+    final tocRawRule = source.tocRule?.chapterList?.trim() ?? '';
+    final isTocReversed = tocRawRule.startsWith('-');
     var chapters = source.tocRule == null
         ? const <ChapterRef>[]
-        : await parseChaptersAsync(engine, source.tocRule!, bookUrl);
+        : await _parseChaptersRawAsync(engine, source.tocRule!, bookUrl);
 
     if (chapters.isEmpty) {
       final tocUrlRule = await g(info?.tocUrl);
       if (tocUrlRule != null) {
         final tocUrl = resolveUrl(tocUrlRule, bookUrl);
         if (tocUrl.isNotEmpty && tocUrl != bookUrl) {
+          resolvedTocUrl = tocUrl;
           final tocHtml = await _getHtml(
             source,
             tocUrl,
@@ -174,7 +180,7 @@ class OnlineBookService {
             cookieBridge: _client,
             httpAsync: httpCb,
           );
-          chapters = await parseChaptersAsync(
+          chapters = await _parseChaptersRawAsync(
             tocEngine,
             source.tocRule!,
             tocUrl,
@@ -186,6 +192,7 @@ class OnlineBookService {
     } else {
       chapters = await _followTocPages(source, engine, bookUrl, chapters);
     }
+    chapters = dedupeChaptersLegado(chapters, reversed: isTocReversed);
 
     final rawIntro = await g(info?.intro);
     final rawCover = await g(info?.coverUrl);
@@ -207,20 +214,56 @@ class OnlineBookService {
       kind: await g(info?.kind),
       lastChapter: await g(info?.lastChapter),
       updateTime: await g(info?.updateTime),
+      tocUrl: resolvedTocUrl,
       chapters: chapters,
     );
+  }
+
+  /// Legado 3.0 目录去重规则：若 ruleToc.chapterList 以 `-` 开头（reversed == true）先反转，
+  /// 再按 href 保留「最后一次出现」，自动剥离笔趣阁等站点顶部的「最新章节」倒序区。
+  static List<ChapterRef> dedupeChaptersLegado(
+    List<ChapterRef> raw, {
+    bool reversed = false,
+  }) {
+    final ordered = reversed ? raw.reversed.toList() : raw;
+    final deduped = <ChapterRef>[];
+    final seen = <String>{};
+    for (var i = ordered.length - 1; i >= 0; i--) {
+      final ch = ordered[i];
+      final key = (ch.href ?? '').trim();
+      if (key.isEmpty || seen.add(key)) {
+        deduped.add(ch);
+      }
+    }
+    return deduped.reversed.toList();
   }
 
   /// 解析目录：chapterList 产出「条目」，逐条取章节名 / 章节链接。
   ///
   /// 支持一个条目里取到多个章节名（如 chapterList 直接选 `<dl>` 的站点），
-  /// 也支持一条一个章节（如 `dl.1@tag.dd` 的笔趣阁模板）；按链接去重。
+  /// 也支持一条一个章节（如 `dl.1@tag.dd` 的笔趣阁模板）；按 Legado 3.0 规则保留最后一次出现去重。
   static List<ChapterRef> parseChapters(
     AnalyzeRule engine,
     TocRule rule,
     String baseUrl,
   ) {
-    final listRule = rule.chapterList?.trim() ?? '';
+    final rawListRule = rule.chapterList?.trim() ?? '';
+    final reversed = rawListRule.startsWith('-');
+    return dedupeChaptersLegado(
+      _parseChaptersRaw(engine, rule, baseUrl),
+      reversed: reversed,
+    );
+  }
+
+  static List<ChapterRef> _parseChaptersRaw(
+    AnalyzeRule engine,
+    TocRule rule,
+    String baseUrl,
+  ) {
+    final rawListRule = rule.chapterList?.trim() ?? '';
+    final listRule = rawListRule.startsWith('-')
+        ? rawListRule.substring(1).trim()
+        : rawListRule;
     if (listRule.isEmpty) return const [];
     final nameRule = rule.chapterName?.trim() ?? '';
     final urlRule = (rule.chapterUrl?.trim().isNotEmpty ?? false)
@@ -228,7 +271,6 @@ class OnlineBookService {
         : 'tag.a@href';
 
     final out = <ChapterRef>[];
-    final seen = <String>{};
     for (final item in engine.getRawList(listRule)) {
       final titles = nameRule.isEmpty
           ? const <String>[]
@@ -248,7 +290,6 @@ class OnlineBookService {
         }
         final href = resolveUrl(rawHref, baseUrl);
         if (href.isEmpty) continue;
-        if (!seen.add(href)) continue;
         out.add(ChapterRef(title: title, href: href));
       }
     }
@@ -257,6 +298,17 @@ class OnlineBookService {
 
   /// 异步目录解析（支持 `chapterList` / `chapterName` / `chapterUrl` 内的异步 JS 与 `java.ajax`）。
   static Future<List<ChapterRef>> parseChaptersAsync(
+    AnalyzeRule engine,
+    TocRule rule,
+    String baseUrl,
+  ) async {
+    final rawListRule = rule.chapterList?.trim() ?? '';
+    final reversed = rawListRule.startsWith('-');
+    final raw = await _parseChaptersRawAsync(engine, rule, baseUrl);
+    return dedupeChaptersLegado(raw, reversed: reversed);
+  }
+
+  static Future<List<ChapterRef>> _parseChaptersRawAsync(
     AnalyzeRule engine,
     TocRule rule,
     String baseUrl,
@@ -281,7 +333,10 @@ class OnlineBookService {
       }
     }
 
-    final listRule = rule.chapterList?.trim() ?? '';
+    final rawListRule = rule.chapterList?.trim() ?? '';
+    final listRule = rawListRule.startsWith('-')
+        ? rawListRule.substring(1).trim()
+        : rawListRule;
     if (listRule.isEmpty) return const [];
     final nameRule = rule.chapterName?.trim() ?? '';
     final urlRule = (rule.chapterUrl?.trim().isNotEmpty ?? false)
@@ -289,7 +344,6 @@ class OnlineBookService {
         : 'tag.a@href';
 
     final out = <ChapterRef>[];
-    final seen = <String>{};
     final items = await activeEngine.getRawListAsync(listRule);
     for (final item in items) {
       final titles = nameRule.isEmpty
@@ -309,7 +363,6 @@ class OnlineBookService {
         }
         final href = resolveUrl(rawHref, baseUrl);
         if (href.isEmpty) continue;
-        if (!seen.add(href)) continue;
         out.add(ChapterRef(title: title, href: href));
       }
     }
@@ -329,10 +382,6 @@ class OnlineBookService {
     final rule = source.tocRule?.nextTocUrl?.trim() ?? '';
     if (rule.isEmpty) return first;
     final out = <ChapterRef>[...first];
-    final seen = <String>{
-      for (final c in first)
-        if (c.href != null && c.href!.isNotEmpty) c.href!,
-    };
     var engine = firstEngine;
     var url = firstUrl;
     final visited = <String>{firstUrl};
@@ -348,18 +397,9 @@ class OnlineBookService {
         break;
       }
       final e = AnalyzeRule(html, baseUrl: source.bookSourceUrl);
-      final more = parseChapters(e, source.tocRule!, next);
+      final more = _parseChaptersRaw(e, source.tocRule!, next);
       if (more.isEmpty) break;
-      var added = 0;
-      for (final c in more) {
-        final h = c.href;
-        if (h == null || h.isEmpty) continue;
-        if (seen.add(h)) {
-          out.add(c);
-          added++;
-        }
-      }
-      if (added == 0) break;
+      out.addAll(more);
       engine = e;
       url = next;
     }

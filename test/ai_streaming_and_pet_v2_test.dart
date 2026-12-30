@@ -341,6 +341,7 @@ void main() {
       expect(find.byKey(const ValueKey('pet_action_摸头')), findsOneWidget);
       expect(find.byKey(const ValueKey('pet_action_喂点心')), findsOneWidget);
       expect(find.byKey(const ValueKey('pet_action_问小樱')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pet_action_更多动作')), findsOneWidget);
       expect(find.byKey(const ValueKey('pet_action_安静陪伴')), findsOneWidget);
       expect(find.byKey(const ValueKey('pet_action_隐藏')), findsOneWidget);
       // 图标环形菜单不显示文字标签
@@ -351,6 +352,19 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('pet_action_摸头')));
       await tester.pump(const Duration(milliseconds: 200));
       expect(pet.affinity, beforeAffinity + kPetPatPoints);
+
+      // 间隔 > 350ms 的多次单击应切换不同动作立绘（不再固定单一动作）
+      final seenAssets = <String>{};
+      for (var i = 0; i < 6; i++) {
+        await tester.tap(find.byType(LiveSakuraPet));
+        await tester.pump(const Duration(milliseconds: 450));
+        seenAssets.add(
+          tester
+              .widget<LiveSakuraPet>(find.byType(LiveSakuraPet))
+              .resolvedAsset,
+        );
+      }
+      expect(seenAssets.length, greaterThanOrEqualTo(3));
 
       // 连续狂点 12 次也绝不会触发永久黑屏锁定（只会可爱鼓嘴求点心）
       for (var i = 0; i < 12; i++) {
